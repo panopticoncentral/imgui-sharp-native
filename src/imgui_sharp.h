@@ -37,6 +37,12 @@ Index of this file:
 #include <stdbool.h>
 #endif
 
+#ifdef _WIN32
+#define IGSHARP_CALL __cdecl
+#else
+#define IGSHARP_CALL
+#endif
+
 // Export macro ("extern \"C\"" is C++-only; plain C consumers get plain extern)
 #if defined(__cplusplus)
     #define IGSHARP_EXTERN extern "C"
@@ -57,12 +63,14 @@ Index of this file:
     #endif
 #endif
 
-IGSHARP_API void IGSharp_CheckVersion(void);
 
-// Returns true when the caller's sizes for the mirrored structs match this library's
-// layout-checked definitions. Bindings that redeclare the mirror structs (e.g. C#
-// [StructLayout] mirrors) should call this once at startup; pass 0 to skip a check.
-IGSHARP_API bool IGSharp_ValidateLayouts(size_t sizeof_io, size_t sizeof_style, size_t sizeof_key_data, size_t sizeof_platform_ime_data, size_t sizeof_draw_vert, size_t sizeof_font_atlas_rect);
+
+#define IGSHARP_ABI_VERSION 1
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_GetAbiVersion(void);
+IGSHARP_API const char* IGSHARP_CALL IGSharp_GetAbiSchemaHash(void);
+IGSHARP_API size_t IGSHARP_CALL IGSharp_GetStructSize(const char* type_name);
+IGSHARP_API size_t IGSHARP_CALL IGSharp_GetStructAlignment(const char* type_name);
+IGSHARP_API size_t IGSHARP_CALL IGSharp_GetFieldOffset(const char* type_name, const char* field_name);
 
 //-----------------------------------------------------------------------------
 // [SECTION] Forward declarations and basic types
@@ -88,6 +96,8 @@ struct ImGuiPayload;                  struct ImGuiPlatformIO;           struct I
 struct ImGuiSelectionExternalStorage; struct ImGuiSelectionRequest;     struct ImGuiSizeCallbackData;
 struct ImGuiStorage;                  struct ImGuiTableColumnSortSpecs; struct ImGuiTableSortSpecs;
 struct ImGuiTextBuffer;               struct ImGuiTextFilter;           struct ImGuiViewport;
+template<typename T> struct ImVector;
+typedef ImVector<ImTextureData*> IGSharp_TextureList;
 typedef ImDrawCmd                     IGSharp_DrawCmd;
 typedef ImDrawData                    IGSharp_DrawData;
 typedef ImDrawList                    IGSharp_DrawList;
@@ -119,6 +129,7 @@ typedef ImGuiTextBuffer               IGSharp_TextBuffer;
 typedef ImGuiTextFilter               IGSharp_TextFilter;
 typedef ImGuiViewport                 IGSharp_Viewport;
 #else
+typedef struct IGSharp_TextureList IGSharp_TextureList;
 typedef struct IGSharp_DrawCmd                  IGSharp_DrawCmd;
 typedef struct IGSharp_DrawData                 IGSharp_DrawData;
 typedef struct IGSharp_DrawList                 IGSharp_DrawList;
@@ -151,11 +162,32 @@ typedef struct IGSharp_TextFilter               IGSharp_TextFilter;
 typedef struct IGSharp_Viewport                 IGSharp_Viewport;
 #endif
 
+// Interop contract (ABI 1):
+// - All functions and callbacks use cdecl. bool is one byte; bindings must use U1
+//   marshalling for by-value bools (or byte at an unmanaged callback boundary).
+// - char strings are UTF-8. C strings include a NUL. Pointer/length text ranges
+//   exclude a terminator; NULL is accepted only when length is zero. Lengths and
+//   returned text offsets count UTF-8 bytes, never UTF-16 characters.
+// - Create/Destroy pairs own objects. Get* handles, returned strings, buffer data
+//   and callback data are borrowed unless explicitly documented otherwise.
+// - Borrowed frame views expire at NewFrame/context destruction. Container data
+//   and storage references may be invalidated by any mutation/reallocation.
+// - Do not let managed exceptions escape callbacks. Keep callback state and all
+//   retained pointers alive until the native registration is removed and queued
+//   callbacks finish. Context-affine objects must be released on their owner thread.
+// - Font data passed to Borrow and GlyphRanges must outlive the font. Copy owns
+//   an independent font-data copy. Transfer consumes ImGui-allocated data even
+//   on failure. These modes override FontDataOwnedByAtlas in font_cfg.
+// - The config itself is copied by AddFont*. GlyphExcludeRanges is also copied;
+//   GlyphRanges is retained. Missing font files return NULL instead of asserting.
+// - Validate the ABI version/schema and mirrored sizes/alignments/field offsets
+//   before accessing IO/Style. Do not marshal pointer-only mirrors by value.
+
 // Callback typedefs
-typedef int   (*IGSharp_InputTextCallback)(IGSharp_InputTextCallbackData* data); // use IGSharp_InputTextCallbackData_* accessors
-typedef void  (*IGSharp_SizeCallback)(IGSharp_SizeCallbackData* data);           // use IGSharp_SizeCallbackData_* accessors
-typedef void* (*IGSharp_MemAllocFunc)(size_t sz, void* user_data);
-typedef void  (*IGSharp_MemFreeFunc)(void* ptr, void* user_data);
+typedef int32_t   (IGSHARP_CALL *IGSharp_InputTextCallback)(IGSharp_InputTextCallbackData* data); // use IGSharp_InputTextCallbackData_* accessors
+typedef void  (IGSHARP_CALL *IGSharp_SizeCallback)(IGSharp_SizeCallbackData* data);           // use IGSharp_SizeCallbackData_* accessors
+typedef void* (IGSHARP_CALL *IGSharp_MemAllocFunc)(size_t sz, void* user_data);
+typedef void  (IGSHARP_CALL *IGSharp_MemFreeFunc)(void* ptr, void* user_data);
 
 typedef struct {
     float x, y;
@@ -168,19 +200,12 @@ typedef struct {
 //-----------------------------------------------------------------------------
 // [SECTION] Texture identifiers (ImTextureID, ImTextureRef)
 //-----------------------------------------------------------------------------
-// ImTextureID is the backend-specific low-level texture identifier (ImU64 by
-// default). It is passed across this API as 'unsigned long long'; the width is
-// pinned by a static_assert in imgui_sharp_layout_check.cpp.
-//
-// ImTextureRef carries EITHER an ImTextureID (user-provided texture) OR an
-// ImTextureData* (a backend/atlas texture whose ImTextureID only becomes valid
-// after the renderer uploads it). Converting a ref to an id before upload is
-// lossy. This API keeps the two paths separate instead of mirroring the union:
-//   - user textures: pass the ImTextureID via the 'unsigned long long tex_id'
-//     parameters on IGSharp_Image*/IGSharp_DrawList_AddImage*/PushTexture.
-//   - atlas/backend textures: obtain the ImTextureData* (e.g.
-//     IGSharp_FontAtlas_GetTexData) and pass it to the *TextureData variants,
-//     which preserve the indirection into the recorded draw command.
+// A texture reference holds either a 64-bit backend ID or a borrowed texture-data
+// pointer. Set the unused member to zero. Data references preserve deferred upload.
+typedef struct {
+    uint64_t ID;
+    IGSharp_TextureData* Data;
+} IGSharp_TextureRef;
 
 // Sentinel for "no texture" (mirror of ImTextureID_Invalid). Value pinned by a
 // static_assert in imgui_sharp_layout_check.cpp.
@@ -192,526 +217,522 @@ typedef struct {
 //-----------------------------------------------------------------------------
 
 // Context creation and access
-IGSHARP_API IGSharp_Context* IGSharp_CreateContext(IGSharp_FontAtlas* shared_font_atlas); // shared_font_atlas: ImFontAtlas* (NULL = context creates & owns its own)
-IGSHARP_API void             IGSharp_DestroyContext(IGSharp_Context* ctx);
-IGSHARP_API IGSharp_Context* IGSharp_GetCurrentContext(void);
-IGSHARP_API void             IGSharp_SetCurrentContext(IGSharp_Context* ctx);
+IGSHARP_API IGSharp_Context* IGSHARP_CALL IGSharp_CreateContext(IGSharp_FontAtlas* shared_font_atlas); // shared_font_atlas: ImFontAtlas* (NULL = context creates & owns its own)
+IGSHARP_API void             IGSHARP_CALL IGSharp_DestroyContext(IGSharp_Context* ctx);
+IGSHARP_API IGSharp_Context* IGSHARP_CALL IGSharp_GetCurrentContext(void);
+IGSHARP_API void             IGSHARP_CALL IGSharp_SetCurrentContext(IGSharp_Context* ctx);
 
 // Main
-IGSHARP_API IGSharp_IO*         IGSharp_GetIO(void);
-IGSHARP_API IGSharp_PlatformIO* IGSharp_GetPlatformIO(void);
-IGSHARP_API IGSharp_Style*      IGSharp_GetStyle(void);
-IGSHARP_API void                IGSharp_NewFrame(void);
-IGSHARP_API void                IGSharp_EndFrame(void);
-IGSHARP_API void                IGSharp_Render(void);
-IGSHARP_API IGSharp_DrawData*   IGSharp_GetDrawData(void);
+IGSHARP_API IGSharp_IO*         IGSHARP_CALL IGSharp_GetIO(void);
+IGSHARP_API IGSharp_PlatformIO* IGSHARP_CALL IGSharp_GetPlatformIO(void);
+IGSHARP_API IGSharp_Style*      IGSHARP_CALL IGSharp_GetStyle(void);
+IGSHARP_API void                IGSHARP_CALL IGSharp_NewFrame(void);
+IGSHARP_API void                IGSHARP_CALL IGSharp_EndFrame(void);
+IGSHARP_API void                IGSHARP_CALL IGSharp_Render(void);
+IGSHARP_API IGSharp_DrawData*   IGSHARP_CALL IGSharp_GetDrawData(void);
 
 // Demo, Debug, Information
-IGSHARP_API void        IGSharp_ShowDemoWindow(bool* p_open);
-IGSHARP_API void        IGSharp_ShowMetricsWindow(bool* p_open);
-IGSHARP_API void        IGSharp_ShowDebugLogWindow(bool* p_open);
-IGSHARP_API void        IGSharp_ShowIDStackToolWindow(bool* p_open);
-IGSHARP_API void        IGSharp_ShowAboutWindow(bool* p_open);
-IGSHARP_API void        IGSharp_ShowStyleEditor(IGSharp_Style* ref); // ref: reference style to compare/revert/save to (NULL = default style)
-IGSHARP_API bool        IGSharp_ShowStyleSelector(const char* label);
-IGSHARP_API void        IGSharp_ShowFontSelector(const char* label);
-IGSHARP_API void        IGSharp_ShowUserGuide(void);
-IGSHARP_API const char* IGSharp_GetVersion(void);
-IGSHARP_API int         IGSharp_GetVersionNumber(void);
+IGSHARP_API void        IGSHARP_CALL IGSharp_ShowDemoWindow(bool* p_open);
+IGSHARP_API void        IGSHARP_CALL IGSharp_ShowMetricsWindow(bool* p_open);
+IGSHARP_API void        IGSHARP_CALL IGSharp_ShowDebugLogWindow(bool* p_open);
+IGSHARP_API void        IGSHARP_CALL IGSharp_ShowIDStackToolWindow(bool* p_open);
+IGSHARP_API void        IGSHARP_CALL IGSharp_ShowAboutWindow(bool* p_open);
+IGSHARP_API void        IGSHARP_CALL IGSharp_ShowStyleEditor(IGSharp_Style* ref); // ref: reference style to compare/revert/save to (NULL = default style)
+IGSHARP_API bool        IGSHARP_CALL IGSharp_ShowStyleSelector(const char* label);
+IGSHARP_API void        IGSHARP_CALL IGSharp_ShowFontSelector(const char* label);
+IGSHARP_API void        IGSHARP_CALL IGSharp_ShowUserGuide(void);
+IGSHARP_API const char* IGSHARP_CALL IGSharp_GetVersion(void);
+IGSHARP_API int32_t         IGSHARP_CALL IGSharp_GetVersionNumber(void);
 
 // Styles
 // dst (IGSharp_Style*, may be NULL == current style) selects which style the palette is written into.
-IGSHARP_API void IGSharp_StyleColorsDark(IGSharp_Style* dst);
-IGSHARP_API void IGSharp_StyleColorsLight(IGSharp_Style* dst);
-IGSHARP_API void IGSharp_StyleColorsClassic(IGSharp_Style* dst);
+IGSHARP_API void IGSHARP_CALL IGSharp_StyleColorsDark(IGSharp_Style* dst);
+IGSHARP_API void IGSHARP_CALL IGSharp_StyleColorsLight(IGSharp_Style* dst);
+IGSHARP_API void IGSHARP_CALL IGSharp_StyleColorsClassic(IGSharp_Style* dst);
 
 // Windows
-IGSHARP_API bool IGSharp_Begin(const char* name, bool* p_open, int flags);
-IGSHARP_API void IGSharp_End(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_Begin(const char* name, bool* p_open, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_End(void);
 
 // Child Windows
-IGSHARP_API bool IGSharp_BeginChild(const char* str_id, IGSharp_Vec2 size, int child_flags, int window_flags);
-IGSHARP_API bool IGSharp_BeginChildID(unsigned int id, IGSharp_Vec2 size, int child_flags, int window_flags);
-IGSHARP_API void IGSharp_EndChild(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginChild(const char* str_id, IGSharp_Vec2 size, int32_t child_flags, int32_t window_flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginChildID(uint32_t id, IGSharp_Vec2 size, int32_t child_flags, int32_t window_flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_EndChild(void);
 
 // Windows Utilities
-IGSHARP_API bool              IGSharp_IsWindowAppearing(void);
-IGSHARP_API bool              IGSharp_IsWindowCollapsed(void);
-IGSHARP_API bool              IGSharp_IsWindowFocused(int flags);
-IGSHARP_API bool              IGSharp_IsWindowHovered(int flags);
-IGSHARP_API IGSharp_DrawList* IGSharp_GetWindowDrawList(void);
-IGSHARP_API IGSharp_Vec2      IGSharp_GetWindowPos(void);
-IGSHARP_API IGSharp_Vec2      IGSharp_GetWindowSize(void);
-IGSHARP_API float             IGSharp_GetWindowWidth(void);
-IGSHARP_API float             IGSharp_GetWindowHeight(void);
+IGSHARP_API bool              IGSHARP_CALL IGSharp_IsWindowAppearing(void);
+IGSHARP_API bool              IGSHARP_CALL IGSharp_IsWindowCollapsed(void);
+IGSHARP_API bool              IGSHARP_CALL IGSharp_IsWindowFocused(int32_t flags);
+IGSHARP_API bool              IGSHARP_CALL IGSharp_IsWindowHovered(int32_t flags);
+IGSHARP_API IGSharp_DrawList* IGSHARP_CALL IGSharp_GetWindowDrawList(void);
+IGSHARP_API IGSharp_Vec2      IGSHARP_CALL IGSharp_GetWindowPos(void);
+IGSHARP_API IGSharp_Vec2      IGSHARP_CALL IGSharp_GetWindowSize(void);
+IGSHARP_API float             IGSHARP_CALL IGSharp_GetWindowWidth(void);
+IGSHARP_API float             IGSHARP_CALL IGSharp_GetWindowHeight(void);
 
 // Window manipulation
-IGSHARP_API void IGSharp_SetNextWindowPos(IGSharp_Vec2 pos, int cond, IGSharp_Vec2 pivot);
-IGSHARP_API void IGSharp_SetNextWindowSize(IGSharp_Vec2 size, int cond);
-IGSHARP_API void IGSharp_SetNextWindowSizeConstraints(IGSharp_Vec2 size_min, IGSharp_Vec2 size_max, IGSharp_SizeCallback custom_callback, void* custom_callback_data);
-IGSHARP_API void IGSharp_SetNextWindowContentSize(IGSharp_Vec2 size);
-IGSHARP_API void IGSharp_SetNextWindowCollapsed(bool collapsed, int cond);
-IGSHARP_API void IGSharp_SetNextWindowFocus(void);
-IGSHARP_API void IGSharp_SetNextWindowScroll(IGSharp_Vec2 scroll);
-IGSHARP_API void IGSharp_SetNextWindowBgAlpha(float alpha);
-IGSHARP_API void IGSharp_SetWindowPos(IGSharp_Vec2 pos, int cond);
-IGSHARP_API void IGSharp_SetWindowSize(IGSharp_Vec2 size, int cond);
-IGSHARP_API void IGSharp_SetWindowCollapsed(bool collapsed, int cond);
-IGSHARP_API void IGSharp_SetWindowFocus(void);
-IGSHARP_API void IGSharp_SetWindowPosNamed(const char* name, IGSharp_Vec2 pos, int cond);
-IGSHARP_API void IGSharp_SetWindowSizeNamed(const char* name, IGSharp_Vec2 size, int cond);
-IGSHARP_API void IGSharp_SetWindowCollapsedNamed(const char* name, bool collapsed, int cond);
-IGSHARP_API void IGSharp_SetWindowFocusNamed(const char* name);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetNextWindowPos(IGSharp_Vec2 pos, int32_t cond, IGSharp_Vec2 pivot);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetNextWindowSize(IGSharp_Vec2 size, int32_t cond);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetNextWindowSizeConstraints(IGSharp_Vec2 size_min, IGSharp_Vec2 size_max, IGSharp_SizeCallback custom_callback, void* custom_callback_data);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetNextWindowContentSize(IGSharp_Vec2 size);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetNextWindowCollapsed(bool collapsed, int32_t cond);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetNextWindowFocus(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetNextWindowScroll(IGSharp_Vec2 scroll);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetNextWindowBgAlpha(float alpha);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetWindowPos(IGSharp_Vec2 pos, int32_t cond);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetWindowSize(IGSharp_Vec2 size, int32_t cond);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetWindowCollapsed(bool collapsed, int32_t cond);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetWindowFocus(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetWindowPosNamed(const char* name, IGSharp_Vec2 pos, int32_t cond);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetWindowSizeNamed(const char* name, IGSharp_Vec2 size, int32_t cond);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetWindowCollapsedNamed(const char* name, bool collapsed, int32_t cond);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetWindowFocusNamed(const char* name);
 
 // Windows Scrolling
-IGSHARP_API float IGSharp_GetScrollX(void);
-IGSHARP_API float IGSharp_GetScrollY(void);
-IGSHARP_API void  IGSharp_SetScrollX(float scroll_x);
-IGSHARP_API void  IGSharp_SetScrollY(float scroll_y);
-IGSHARP_API float IGSharp_GetScrollMaxX(void);
-IGSHARP_API float IGSharp_GetScrollMaxY(void);
-IGSHARP_API void  IGSharp_SetScrollHereX(float center_x_ratio);
-IGSHARP_API void  IGSharp_SetScrollHereY(float center_y_ratio);
-IGSHARP_API void  IGSharp_SetScrollFromPosX(float local_x, float center_x_ratio);
-IGSHARP_API void  IGSharp_SetScrollFromPosY(float local_y, float center_y_ratio);
+IGSHARP_API float IGSHARP_CALL IGSharp_GetScrollX(void);
+IGSHARP_API float IGSHARP_CALL IGSharp_GetScrollY(void);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SetScrollX(float scroll_x);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SetScrollY(float scroll_y);
+IGSHARP_API float IGSHARP_CALL IGSharp_GetScrollMaxX(void);
+IGSHARP_API float IGSHARP_CALL IGSharp_GetScrollMaxY(void);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SetScrollHereX(float center_x_ratio);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SetScrollHereY(float center_y_ratio);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SetScrollFromPosX(float local_x, float center_x_ratio);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SetScrollFromPosY(float local_y, float center_y_ratio);
 
 // Parameters stacks (font)
-IGSHARP_API void               IGSharp_PushFont(IGSharp_Font* font, float font_size_base_unscaled);
-IGSHARP_API void               IGSharp_PopFont(void);
-IGSHARP_API IGSharp_Font*      IGSharp_GetFont(void);
-IGSHARP_API float              IGSharp_GetFontSize(void);
-IGSHARP_API IGSharp_FontBaked* IGSharp_GetFontBaked(void);
+IGSHARP_API void               IGSHARP_CALL IGSharp_PushFont(IGSharp_Font* font, float font_size_base_unscaled);
+IGSHARP_API void               IGSHARP_CALL IGSharp_PopFont(void);
+IGSHARP_API IGSharp_Font*      IGSHARP_CALL IGSharp_GetFont(void);
+IGSHARP_API float              IGSHARP_CALL IGSharp_GetFontSize(void);
+IGSHARP_API IGSharp_FontBaked* IGSHARP_CALL IGSharp_GetFontBaked(void);
 
 // Parameters stacks (shared)
-IGSHARP_API void IGSharp_PushStyleColorU32(int idx, unsigned int col);
-IGSHARP_API void IGSharp_PushStyleColorVec4(int idx, IGSharp_Vec4 col);
-IGSHARP_API void IGSharp_PopStyleColor(int count);
-IGSHARP_API void IGSharp_PushStyleVarFloat(int idx, float val);
-IGSHARP_API void IGSharp_PushStyleVarVec2(int idx, IGSharp_Vec2 val);
-IGSHARP_API void IGSharp_PushStyleVarX(int idx, float val_x);
-IGSHARP_API void IGSharp_PushStyleVarY(int idx, float val_y);
-IGSHARP_API void IGSharp_PopStyleVar(int count);
-IGSHARP_API void IGSharp_PushItemFlag(int option, bool enabled);
-IGSHARP_API void IGSharp_PopItemFlag(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_PushStyleColorU32(int32_t idx, uint32_t col);
+IGSHARP_API void IGSHARP_CALL IGSharp_PushStyleColorVec4(int32_t idx, IGSharp_Vec4 col);
+IGSHARP_API void IGSHARP_CALL IGSharp_PopStyleColor(int32_t count);
+IGSHARP_API void IGSHARP_CALL IGSharp_PushStyleVarFloat(int32_t idx, float val);
+IGSHARP_API void IGSHARP_CALL IGSharp_PushStyleVarVec2(int32_t idx, IGSharp_Vec2 val);
+IGSHARP_API void IGSHARP_CALL IGSharp_PushStyleVarX(int32_t idx, float val_x);
+IGSHARP_API void IGSHARP_CALL IGSharp_PushStyleVarY(int32_t idx, float val_y);
+IGSHARP_API void IGSHARP_CALL IGSharp_PopStyleVar(int32_t count);
+IGSHARP_API void IGSHARP_CALL IGSharp_PushItemFlag(int32_t option, bool enabled);
+IGSHARP_API void IGSHARP_CALL IGSharp_PopItemFlag(void);
 
 // Parameters stacks (current window)
-IGSHARP_API void  IGSharp_PushItemWidth(float item_width);
-IGSHARP_API void  IGSharp_PopItemWidth(void);
-IGSHARP_API void  IGSharp_SetNextItemWidth(float item_width);
-IGSHARP_API float IGSharp_CalcItemWidth(void);
-IGSHARP_API void  IGSharp_PushTextWrapPos(float wrap_local_pos_x);
-IGSHARP_API void  IGSharp_PopTextWrapPos(void);
+IGSHARP_API void  IGSHARP_CALL IGSharp_PushItemWidth(float item_width);
+IGSHARP_API void  IGSHARP_CALL IGSharp_PopItemWidth(void);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SetNextItemWidth(float item_width);
+IGSHARP_API float IGSHARP_CALL IGSharp_CalcItemWidth(void);
+IGSHARP_API void  IGSHARP_CALL IGSharp_PushTextWrapPos(float wrap_local_pos_x);
+IGSHARP_API void  IGSHARP_CALL IGSharp_PopTextWrapPos(void);
 
 // Style read access
-IGSHARP_API IGSharp_Vec2 IGSharp_GetFontTexUvWhitePixel(void);
-IGSHARP_API unsigned int IGSharp_GetColorU32(int idx, float alpha_mul);
-IGSHARP_API unsigned int IGSharp_GetColorU32Vec4(IGSharp_Vec4 col);
-IGSHARP_API unsigned int IGSharp_GetColorU32Packed(unsigned int col, float alpha_mul);
-IGSHARP_API IGSharp_Vec4 IGSharp_GetStyleColorVec4(int idx);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_GetFontTexUvWhitePixel(void);
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_GetColorU32(int32_t idx, float alpha_mul);
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_GetColorU32Vec4(IGSharp_Vec4 col);
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_GetColorU32Packed(uint32_t col, float alpha_mul);
+IGSHARP_API IGSharp_Vec4 IGSHARP_CALL IGSharp_GetStyleColorVec4(int32_t idx);
 
 // Layout cursor positioning
-IGSHARP_API IGSharp_Vec2 IGSharp_GetCursorScreenPos(void);
-IGSHARP_API void         IGSharp_SetCursorScreenPos(IGSharp_Vec2 screen_pos);
-IGSHARP_API IGSharp_Vec2 IGSharp_GetContentRegionAvail(void);
-IGSHARP_API IGSharp_Vec2 IGSharp_GetCursorPos(void);
-IGSHARP_API float        IGSharp_GetCursorPosX(void);
-IGSHARP_API float        IGSharp_GetCursorPosY(void);
-IGSHARP_API void         IGSharp_SetCursorPos(IGSharp_Vec2 local_pos);
-IGSHARP_API void         IGSharp_SetCursorPosX(float local_x);
-IGSHARP_API void         IGSharp_SetCursorPosY(float local_y);
-IGSHARP_API IGSharp_Vec2 IGSharp_GetCursorStartPos(void);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_GetCursorScreenPos(void);
+IGSHARP_API void         IGSHARP_CALL IGSharp_SetCursorScreenPos(IGSharp_Vec2 screen_pos);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_GetContentRegionAvail(void);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_GetCursorPos(void);
+IGSHARP_API float        IGSHARP_CALL IGSharp_GetCursorPosX(void);
+IGSHARP_API float        IGSHARP_CALL IGSharp_GetCursorPosY(void);
+IGSHARP_API void         IGSHARP_CALL IGSharp_SetCursorPos(IGSharp_Vec2 local_pos);
+IGSHARP_API void         IGSHARP_CALL IGSharp_SetCursorPosX(float local_x);
+IGSHARP_API void         IGSHARP_CALL IGSharp_SetCursorPosY(float local_y);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_GetCursorStartPos(void);
 
 // Other layout functions
-IGSHARP_API void  IGSharp_Separator(void);
-IGSHARP_API void  IGSharp_SameLine(float offset_from_start_x, float spacing);
-IGSHARP_API void  IGSharp_NewLine(void);
-IGSHARP_API void  IGSharp_Spacing(void);
-IGSHARP_API void  IGSharp_Dummy(IGSharp_Vec2 size);
-IGSHARP_API void  IGSharp_Indent(float indent_w);
-IGSHARP_API void  IGSharp_Unindent(float indent_w);
-IGSHARP_API void  IGSharp_BeginGroup(void);
-IGSHARP_API void  IGSharp_EndGroup(void);
-IGSHARP_API void  IGSharp_AlignTextToFramePadding(void);
-IGSHARP_API float IGSharp_GetTextLineHeight(void);
-IGSHARP_API float IGSharp_GetTextLineHeightWithSpacing(void);
-IGSHARP_API float IGSharp_GetFrameHeight(void);
-IGSHARP_API float IGSharp_GetFrameHeightWithSpacing(void);
+IGSHARP_API void  IGSHARP_CALL IGSharp_Separator(void);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SameLine(float offset_from_start_x, float spacing);
+IGSHARP_API void  IGSHARP_CALL IGSharp_NewLine(void);
+IGSHARP_API void  IGSHARP_CALL IGSharp_Spacing(void);
+IGSHARP_API void  IGSHARP_CALL IGSharp_Dummy(IGSharp_Vec2 size);
+IGSHARP_API void  IGSHARP_CALL IGSharp_Indent(float indent_w);
+IGSHARP_API void  IGSHARP_CALL IGSharp_Unindent(float indent_w);
+IGSHARP_API void  IGSHARP_CALL IGSharp_BeginGroup(void);
+IGSHARP_API void  IGSHARP_CALL IGSharp_EndGroup(void);
+IGSHARP_API void  IGSHARP_CALL IGSharp_AlignTextToFramePadding(void);
+IGSHARP_API float IGSHARP_CALL IGSharp_GetTextLineHeight(void);
+IGSHARP_API float IGSHARP_CALL IGSharp_GetTextLineHeightWithSpacing(void);
+IGSHARP_API float IGSHARP_CALL IGSharp_GetFrameHeight(void);
+IGSHARP_API float IGSHARP_CALL IGSharp_GetFrameHeightWithSpacing(void);
 
 // ID stack/scopes
-IGSHARP_API void         IGSharp_PushIDStr(const char* str_id);
-IGSHARP_API void         IGSharp_PushIDStrRange(const char* str_id_begin, const char* str_id_end);
-IGSHARP_API void         IGSharp_PushIDPtr(const void* ptr_id);
-IGSHARP_API void         IGSharp_PushIDInt(int int_id);
-IGSHARP_API void         IGSharp_PopID(void);
-IGSHARP_API unsigned int IGSharp_GetIDStr(const char* str_id);
-IGSHARP_API unsigned int IGSharp_GetIDStrRange(const char* str_id_begin, const char* str_id_end);
-IGSHARP_API unsigned int IGSharp_GetIDPtr(const void* ptr_id);
-IGSHARP_API unsigned int IGSharp_GetIDInt(int int_id);
+IGSHARP_API void         IGSHARP_CALL IGSharp_PushIDStr(const char* str_id);
+IGSHARP_API void         IGSHARP_CALL IGSharp_PushIDStrRange(const char* str_id_begin, size_t str_id_length);
+IGSHARP_API void         IGSHARP_CALL IGSharp_PushIDPtr(const void* ptr_id);
+IGSHARP_API void         IGSHARP_CALL IGSharp_PushIDInt(int32_t int_id);
+IGSHARP_API void         IGSHARP_CALL IGSharp_PopID(void);
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_GetIDStr(const char* str_id);
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_GetIDStrRange(const char* str_id_begin, size_t str_id_length);
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_GetIDPtr(const void* ptr_id);
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_GetIDInt(int32_t int_id);
 
 // Widgets: Text
-IGSHARP_API void IGSharp_TextUnformatted(const char* text, const char* text_end);
-IGSHARP_API void IGSharp_Text(const char* text);
-IGSHARP_API void IGSharp_TextColored(IGSharp_Vec4 col, const char* text);
-IGSHARP_API void IGSharp_TextDisabled(const char* text);
-IGSHARP_API void IGSharp_TextWrapped(const char* text);
-IGSHARP_API void IGSharp_LabelText(const char* label, const char* text);
-IGSHARP_API void IGSharp_BulletText(const char* text);
-IGSHARP_API void IGSharp_SeparatorText(const char* label);
+IGSHARP_API void IGSHARP_CALL IGSharp_TextUnformatted(const char* text, size_t text_length);
+IGSHARP_API void IGSHARP_CALL IGSharp_Text(const char* text);
+IGSHARP_API void IGSHARP_CALL IGSharp_TextColored(IGSharp_Vec4 col, const char* text);
+IGSHARP_API void IGSHARP_CALL IGSharp_TextDisabled(const char* text);
+IGSHARP_API void IGSHARP_CALL IGSharp_TextWrapped(const char* text);
+IGSHARP_API void IGSHARP_CALL IGSharp_LabelText(const char* label, const char* text);
+IGSHARP_API void IGSHARP_CALL IGSharp_BulletText(const char* text);
+IGSHARP_API void IGSHARP_CALL IGSharp_SeparatorText(const char* label);
 
 // Widgets: Main
-IGSHARP_API bool IGSharp_Button(const char* label, IGSharp_Vec2 size);
-IGSHARP_API bool IGSharp_SmallButton(const char* label);
-IGSHARP_API bool IGSharp_InvisibleButton(const char* str_id, IGSharp_Vec2 size, int flags);
-IGSHARP_API bool IGSharp_ArrowButton(const char* str_id, int dir);
-IGSHARP_API bool IGSharp_Checkbox(const char* label, bool* v);
-IGSHARP_API bool IGSharp_CheckboxFlags(const char* label, int* flags, int flags_value);
-IGSHARP_API bool IGSharp_CheckboxFlagsUInt(const char* label, unsigned int* flags, unsigned int flags_value);
-IGSHARP_API bool IGSharp_RadioButton(const char* label, bool active);
-IGSHARP_API bool IGSharp_RadioButtonInt(const char* label, int* v, int v_button);
-IGSHARP_API void IGSharp_ProgressBar(float fraction, IGSharp_Vec2 size_arg, const char* overlay);
-IGSHARP_API void IGSharp_Bullet(void);
-IGSHARP_API bool IGSharp_TextLink(const char* label);
-IGSHARP_API bool IGSharp_TextLinkOpenURL(const char* label, const char* url);
+IGSHARP_API bool IGSHARP_CALL IGSharp_Button(const char* label, IGSharp_Vec2 size);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SmallButton(const char* label);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InvisibleButton(const char* str_id, IGSharp_Vec2 size, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_ArrowButton(const char* str_id, int32_t dir);
+IGSHARP_API bool IGSHARP_CALL IGSharp_Checkbox(const char* label, bool* v);
+IGSHARP_API bool IGSHARP_CALL IGSharp_CheckboxFlags(const char* label, int32_t* flags, int32_t flags_value);
+IGSHARP_API bool IGSHARP_CALL IGSharp_CheckboxFlagsUInt(const char* label, uint32_t* flags, uint32_t flags_value);
+IGSHARP_API bool IGSHARP_CALL IGSharp_RadioButton(const char* label, bool active);
+IGSHARP_API bool IGSHARP_CALL IGSharp_RadioButtonInt(const char* label, int32_t* v, int32_t v_button);
+IGSHARP_API void IGSHARP_CALL IGSharp_ProgressBar(float fraction, IGSharp_Vec2 size_arg, const char* overlay);
+IGSHARP_API void IGSHARP_CALL IGSharp_Bullet(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_TextLink(const char* label);
+IGSHARP_API bool IGSHARP_CALL IGSharp_TextLinkOpenURL(const char* label, const char* url);
 
 // Widgets: Images
-IGSHARP_API void IGSharp_Image(unsigned long long tex_id, IGSharp_Vec2 image_size, IGSharp_Vec2 uv0, IGSharp_Vec2 uv1);
-IGSHARP_API void IGSharp_ImageWithBg(unsigned long long tex_id, IGSharp_Vec2 image_size, IGSharp_Vec2 uv0, IGSharp_Vec2 uv1, IGSharp_Vec4 bg_col, IGSharp_Vec4 tint_col);
-IGSHARP_API bool IGSharp_ImageButton(const char* str_id, unsigned long long tex_id, IGSharp_Vec2 image_size, IGSharp_Vec2 uv0, IGSharp_Vec2 uv1, IGSharp_Vec4 bg_col, IGSharp_Vec4 tint_col);
+IGSHARP_API void IGSHARP_CALL IGSharp_Image(IGSharp_TextureRef texture, IGSharp_Vec2 image_size, IGSharp_Vec2 uv0, IGSharp_Vec2 uv1);
+IGSHARP_API void IGSHARP_CALL IGSharp_ImageWithBg(IGSharp_TextureRef texture, IGSharp_Vec2 image_size, IGSharp_Vec2 uv0, IGSharp_Vec2 uv1, IGSharp_Vec4 bg_col, IGSharp_Vec4 tint_col);
+IGSHARP_API bool IGSHARP_CALL IGSharp_ImageButton(const char* str_id, IGSharp_TextureRef texture, IGSharp_Vec2 image_size, IGSharp_Vec2 uv0, IGSharp_Vec2 uv1, IGSharp_Vec4 bg_col, IGSharp_Vec4 tint_col);
 // ImTextureData* variants: bind an atlas/backend texture (e.g. from IGSharp_FontAtlas_GetTexData)
 // while preserving the deferred ImTextureID resolution (tex_data may be NULL == no texture).
-IGSHARP_API void IGSharp_ImageTextureData(IGSharp_TextureData* tex_data, IGSharp_Vec2 image_size, IGSharp_Vec2 uv0, IGSharp_Vec2 uv1);
-IGSHARP_API void IGSharp_ImageWithBgTextureData(IGSharp_TextureData* tex_data, IGSharp_Vec2 image_size, IGSharp_Vec2 uv0, IGSharp_Vec2 uv1, IGSharp_Vec4 bg_col, IGSharp_Vec4 tint_col);
-IGSHARP_API bool IGSharp_ImageButtonTextureData(const char* str_id, IGSharp_TextureData* tex_data, IGSharp_Vec2 image_size, IGSharp_Vec2 uv0, IGSharp_Vec2 uv1, IGSharp_Vec4 bg_col, IGSharp_Vec4 tint_col);
 
 // Widgets: Combo Box (Dropdown)
-IGSHARP_API bool IGSharp_BeginCombo(const char* label, const char* preview_value, int flags);
-IGSHARP_API void IGSharp_EndCombo(void);
-IGSHARP_API bool IGSharp_Combo(const char* label, int* current_item, const char* const items[], int items_count, int popup_max_height_in_items);
-IGSHARP_API bool IGSharp_ComboStr(const char* label, int* current_item, const char* items_separated_by_zeros, int popup_max_height_in_items);
-IGSHARP_API bool IGSharp_ComboCallback(const char* label, int* current_item, const char* (*getter)(void* user_data, int idx), void* user_data, int items_count, int popup_max_height_in_items);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginCombo(const char* label, const char* preview_value, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_EndCombo(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_Combo(const char* label, int32_t* current_item, const char* const items[], int32_t items_count, int32_t popup_max_height_in_items);
+IGSHARP_API bool IGSHARP_CALL IGSharp_ComboStr(const char* label, int32_t* current_item, const char* items_separated_by_zeros, int32_t popup_max_height_in_items);
+IGSHARP_API bool IGSHARP_CALL IGSharp_ComboCallback(const char* label, int32_t* current_item, const char* (IGSHARP_CALL *getter)(void* user_data, int32_t idx), void* user_data, int32_t items_count, int32_t popup_max_height_in_items);
 
 // Widgets: Drag Sliders
-IGSHARP_API bool IGSharp_DragFloat(const char* label, float* v, float v_speed, float v_min, float v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_DragFloat2(const char* label, float v[2], float v_speed, float v_min, float v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_DragFloat3(const char* label, float v[3], float v_speed, float v_min, float v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_DragFloat4(const char* label, float v[4], float v_speed, float v_min, float v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_DragFloatRange2(const char* label, float* v_current_min, float* v_current_max, float v_speed, float v_min, float v_max, const char* format, const char* format_max, int flags);
-IGSHARP_API bool IGSharp_DragInt(const char* label, int* v, float v_speed, int v_min, int v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_DragInt2(const char* label, int v[2], float v_speed, int v_min, int v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_DragInt3(const char* label, int v[3], float v_speed, int v_min, int v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_DragInt4(const char* label, int v[4], float v_speed, int v_min, int v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_DragIntRange2(const char* label, int* v_current_min, int* v_current_max, float v_speed, int v_min, int v_max, const char* format, const char* format_max, int flags);
-IGSHARP_API bool IGSharp_DragScalar(const char* label, int data_type, void* p_data, float v_speed, const void* p_min, const void* p_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_DragScalarN(const char* label, int data_type, void* p_data, int components, float v_speed, const void* p_min, const void* p_max, const char* format, int flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DragFloat(const char* label, float* v, float v_speed, float v_min, float v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DragFloat2(const char* label, float v[2], float v_speed, float v_min, float v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DragFloat3(const char* label, float v[3], float v_speed, float v_min, float v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DragFloat4(const char* label, float v[4], float v_speed, float v_min, float v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DragFloatRange2(const char* label, float* v_current_min, float* v_current_max, float v_speed, float v_min, float v_max, const char* format, const char* format_max, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DragInt(const char* label, int32_t* v, float v_speed, int32_t v_min, int32_t v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DragInt2(const char* label, int32_t v[2], float v_speed, int32_t v_min, int32_t v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DragInt3(const char* label, int32_t v[3], float v_speed, int32_t v_min, int32_t v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DragInt4(const char* label, int32_t v[4], float v_speed, int32_t v_min, int32_t v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DragIntRange2(const char* label, int32_t* v_current_min, int32_t* v_current_max, float v_speed, int32_t v_min, int32_t v_max, const char* format, const char* format_max, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DragScalar(const char* label, int32_t data_type, void* p_data, float v_speed, const void* p_min, const void* p_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DragScalarN(const char* label, int32_t data_type, void* p_data, int32_t components, float v_speed, const void* p_min, const void* p_max, const char* format, int32_t flags);
 
 // Widgets: Regular Sliders
-IGSHARP_API bool IGSharp_SliderFloat(const char* label, float* v, float v_min, float v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_SliderFloat2(const char* label, float v[2], float v_min, float v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_SliderFloat3(const char* label, float v[3], float v_min, float v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_SliderFloat4(const char* label, float v[4], float v_min, float v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_SliderAngle(const char* label, float* v_rad, float v_degrees_min, float v_degrees_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_SliderInt(const char* label, int* v, int v_min, int v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_SliderInt2(const char* label, int v[2], int v_min, int v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_SliderInt3(const char* label, int v[3], int v_min, int v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_SliderInt4(const char* label, int v[4], int v_min, int v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_SliderScalar(const char* label, int data_type, void* p_data, const void* p_min, const void* p_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_SliderScalarN(const char* label, int data_type, void* p_data, int components, const void* p_min, const void* p_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_VSliderFloat(const char* label, IGSharp_Vec2 size, float* v, float v_min, float v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_VSliderInt(const char* label, IGSharp_Vec2 size, int* v, int v_min, int v_max, const char* format, int flags);
-IGSHARP_API bool IGSharp_VSliderScalar(const char* label, IGSharp_Vec2 size, int data_type, void* p_data, const void* p_min, const void* p_max, const char* format, int flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SliderFloat(const char* label, float* v, float v_min, float v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SliderFloat2(const char* label, float v[2], float v_min, float v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SliderFloat3(const char* label, float v[3], float v_min, float v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SliderFloat4(const char* label, float v[4], float v_min, float v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SliderAngle(const char* label, float* v_rad, float v_degrees_min, float v_degrees_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SliderInt(const char* label, int32_t* v, int32_t v_min, int32_t v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SliderInt2(const char* label, int32_t v[2], int32_t v_min, int32_t v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SliderInt3(const char* label, int32_t v[3], int32_t v_min, int32_t v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SliderInt4(const char* label, int32_t v[4], int32_t v_min, int32_t v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SliderScalar(const char* label, int32_t data_type, void* p_data, const void* p_min, const void* p_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SliderScalarN(const char* label, int32_t data_type, void* p_data, int32_t components, const void* p_min, const void* p_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_VSliderFloat(const char* label, IGSharp_Vec2 size, float* v, float v_min, float v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_VSliderInt(const char* label, IGSharp_Vec2 size, int32_t* v, int32_t v_min, int32_t v_max, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_VSliderScalar(const char* label, IGSharp_Vec2 size, int32_t data_type, void* p_data, const void* p_min, const void* p_max, const char* format, int32_t flags);
 
 // Widgets: Input with Keyboard
-IGSHARP_API bool IGSharp_InputText(const char* label, char* buf, size_t buf_size, int flags);
-IGSHARP_API bool IGSharp_InputTextMultiline(const char* label, char* buf, size_t buf_size, IGSharp_Vec2 size, int flags);
-IGSHARP_API bool IGSharp_InputTextWithHint(const char* label, const char* hint, char* buf, size_t buf_size, int flags);
-IGSHARP_API bool IGSharp_InputTextEx(const char* label, char* buf, size_t buf_size, int flags, IGSharp_InputTextCallback callback, void* user_data);
-IGSHARP_API bool IGSharp_InputTextMultilineEx(const char* label, char* buf, size_t buf_size, IGSharp_Vec2 size, int flags, IGSharp_InputTextCallback callback, void* user_data);
-IGSHARP_API bool IGSharp_InputTextWithHintEx(const char* label, const char* hint, char* buf, size_t buf_size, int flags, IGSharp_InputTextCallback callback, void* user_data);
-IGSHARP_API bool IGSharp_InputFloat(const char* label, float* v, float step, float step_fast, const char* format, int flags);
-IGSHARP_API bool IGSharp_InputFloat2(const char* label, float v[2], const char* format, int flags);
-IGSHARP_API bool IGSharp_InputFloat3(const char* label, float v[3], const char* format, int flags);
-IGSHARP_API bool IGSharp_InputFloat4(const char* label, float v[4], const char* format, int flags);
-IGSHARP_API bool IGSharp_InputInt(const char* label, int* v, int step, int step_fast, int flags);
-IGSHARP_API bool IGSharp_InputInt2(const char* label, int v[2], int flags);
-IGSHARP_API bool IGSharp_InputInt3(const char* label, int v[3], int flags);
-IGSHARP_API bool IGSharp_InputInt4(const char* label, int v[4], int flags);
-IGSHARP_API bool IGSharp_InputDouble(const char* label, double* v, double step, double step_fast, const char* format, int flags);
-IGSHARP_API bool IGSharp_InputScalar(const char* label, int data_type, void* p_data, const void* p_step, const void* p_step_fast, const char* format, int flags);
-IGSHARP_API bool IGSharp_InputScalarN(const char* label, int data_type, void* p_data, int components, const void* p_step, const void* p_step_fast, const char* format, int flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputText(const char* label, char* buf, size_t buf_size, int32_t flags, IGSharp_InputTextCallback callback, void* user_data);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputTextMultiline(const char* label, char* buf, size_t buf_size, IGSharp_Vec2 size, int32_t flags, IGSharp_InputTextCallback callback, void* user_data);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputTextWithHint(const char* label, const char* hint, char* buf, size_t buf_size, int32_t flags, IGSharp_InputTextCallback callback, void* user_data);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputFloat(const char* label, float* v, float step, float step_fast, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputFloat2(const char* label, float v[2], const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputFloat3(const char* label, float v[3], const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputFloat4(const char* label, float v[4], const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputInt(const char* label, int32_t* v, int32_t step, int32_t step_fast, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputInt2(const char* label, int32_t v[2], int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputInt3(const char* label, int32_t v[3], int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputInt4(const char* label, int32_t v[4], int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputDouble(const char* label, double* v, double step, double step_fast, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputScalar(const char* label, int32_t data_type, void* p_data, const void* p_step, const void* p_step_fast, const char* format, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputScalarN(const char* label, int32_t data_type, void* p_data, int32_t components, const void* p_step, const void* p_step_fast, const char* format, int32_t flags);
 
 // Widgets: Color Editor/Picker (tip: the ColorEdit* functions have a little color square that can be left-clicked to open a picker, and right-clicked to open an option menu.)
-IGSHARP_API bool IGSharp_ColorEdit3(const char* label, float col[3], int flags);
-IGSHARP_API bool IGSharp_ColorEdit4(const char* label, float col[4], int flags);
-IGSHARP_API bool IGSharp_ColorPicker3(const char* label, float col[3], int flags);
-IGSHARP_API bool IGSharp_ColorPicker4(const char* label, float col[4], int flags, const float* ref_col);
-IGSHARP_API bool IGSharp_ColorButton(const char* desc_id, IGSharp_Vec4 col, int flags, IGSharp_Vec2 size);
-IGSHARP_API void IGSharp_SetColorEditOptions(int flags); // flags = ImGuiColorEditFlags
+IGSHARP_API bool IGSHARP_CALL IGSharp_ColorEdit3(const char* label, float col[3], int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_ColorEdit4(const char* label, float col[4], int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_ColorPicker3(const char* label, float col[3], int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_ColorPicker4(const char* label, float col[4], int32_t flags, const float* ref_col);
+IGSHARP_API bool IGSHARP_CALL IGSharp_ColorButton(const char* desc_id, IGSharp_Vec4 col, int32_t flags, IGSharp_Vec2 size);
 
 // Widgets: Trees
-IGSHARP_API bool  IGSharp_TreeNode(const char* label);
-IGSHARP_API bool  IGSharp_TreeNodeStr(const char* str_id, const char* text);              // decorrelate id from displayed text
-IGSHARP_API bool  IGSharp_TreeNodePtr(const void* ptr_id, const char* text);
-IGSHARP_API bool  IGSharp_TreeNodeEx(const char* label, int flags);
-IGSHARP_API bool  IGSharp_TreeNodeExStr(const char* str_id, int flags, const char* text);
-IGSHARP_API bool  IGSharp_TreeNodeExPtr(const void* ptr_id, int flags, const char* text);
-IGSHARP_API void  IGSharp_TreePushStr(const char* str_id);
-IGSHARP_API void  IGSharp_TreePushPtr(const void* ptr_id);
-IGSHARP_API void  IGSharp_TreePop(void);
-IGSHARP_API float IGSharp_GetTreeNodeToLabelSpacing(void);
-IGSHARP_API bool  IGSharp_CollapsingHeader(const char* label, int flags);
-IGSHARP_API bool  IGSharp_CollapsingHeaderClosable(const char* label, bool* p_visible, int flags);
-IGSHARP_API void  IGSharp_SetNextItemOpen(bool is_open, int cond);
-IGSHARP_API void  IGSharp_SetNextItemStorageID(unsigned int storage_id);
-IGSHARP_API bool  IGSharp_TreeNodeGetOpen(unsigned int storage_id);
+IGSHARP_API bool  IGSHARP_CALL IGSharp_TreeNode(const char* label);
+IGSHARP_API bool  IGSHARP_CALL IGSharp_TreeNodeStr(const char* str_id, const char* text);              // decorrelate id from displayed text
+IGSHARP_API bool  IGSHARP_CALL IGSharp_TreeNodePtr(const void* ptr_id, const char* text);
+IGSHARP_API bool  IGSHARP_CALL IGSharp_TreeNodeEx(const char* label, int32_t flags);
+IGSHARP_API bool  IGSHARP_CALL IGSharp_TreeNodeExStr(const char* str_id, int32_t flags, const char* text);
+IGSHARP_API bool  IGSHARP_CALL IGSharp_TreeNodeExPtr(const void* ptr_id, int32_t flags, const char* text);
+IGSHARP_API void  IGSHARP_CALL IGSharp_TreePushStr(const char* str_id);
+IGSHARP_API void  IGSHARP_CALL IGSharp_TreePushPtr(const void* ptr_id);
+IGSHARP_API void  IGSHARP_CALL IGSharp_TreePop(void);
+IGSHARP_API float IGSHARP_CALL IGSharp_GetTreeNodeToLabelSpacing(void);
+IGSHARP_API bool  IGSHARP_CALL IGSharp_CollapsingHeader(const char* label, int32_t flags);
+IGSHARP_API bool  IGSHARP_CALL IGSharp_CollapsingHeaderClosable(const char* label, bool* p_visible, int32_t flags);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SetNextItemOpen(bool is_open, int32_t cond);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SetNextItemStorageID(uint32_t storage_id);
+IGSHARP_API bool  IGSHARP_CALL IGSharp_TreeNodeGetOpen(uint32_t storage_id);
 
 // Widgets: Selectables
-IGSHARP_API bool IGSharp_Selectable(const char* label, bool selected, int flags, IGSharp_Vec2 size);
-IGSHARP_API bool IGSharp_SelectablePtr(const char* label, bool* p_selected, int flags, IGSharp_Vec2 size);
+IGSHARP_API bool IGSHARP_CALL IGSharp_Selectable(const char* label, bool selected, int32_t flags, IGSharp_Vec2 size);
+IGSHARP_API bool IGSHARP_CALL IGSharp_SelectablePtr(const char* label, bool* p_selected, int32_t flags, IGSharp_Vec2 size);
 
 // Multi-selection system for Selectable(), Checkbox(), TreeNode() functions [BETA]
-IGSHARP_API IGSharp_MultiSelectIO* IGSharp_BeginMultiSelect(int flags, int selection_size, int items_count);
-IGSHARP_API IGSharp_MultiSelectIO* IGSharp_EndMultiSelect(void);
-IGSHARP_API void                   IGSharp_SetNextItemSelectionUserData(long long selection_user_data);
-IGSHARP_API bool                   IGSharp_IsItemToggledSelection(void);
+IGSHARP_API IGSharp_MultiSelectIO* IGSHARP_CALL IGSharp_BeginMultiSelect(int32_t flags, int32_t selection_size, int32_t items_count);
+IGSHARP_API IGSharp_MultiSelectIO* IGSHARP_CALL IGSharp_EndMultiSelect(void);
+IGSHARP_API void                   IGSHARP_CALL IGSharp_SetNextItemSelectionUserData(int64_t selection_user_data);
+IGSHARP_API bool                   IGSHARP_CALL IGSharp_IsItemToggledSelection(void);
 
 // Widgets: List Boxes
-IGSHARP_API bool IGSharp_BeginListBox(const char* label, IGSharp_Vec2 size);
-IGSHARP_API void IGSharp_EndListBox(void);
-IGSHARP_API bool IGSharp_ListBox(const char* label, int* current_item, const char* const items[], int items_count, int height_in_items);
-IGSHARP_API bool IGSharp_ListBoxCallback(const char* label, int* current_item, const char* (*getter)(void* user_data, int idx), void* user_data, int items_count, int height_in_items);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginListBox(const char* label, IGSharp_Vec2 size);
+IGSHARP_API void IGSHARP_CALL IGSharp_EndListBox(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_ListBox(const char* label, int32_t* current_item, const char* const items[], int32_t items_count, int32_t height_in_items);
+IGSHARP_API bool IGSHARP_CALL IGSharp_ListBoxCallback(const char* label, int32_t* current_item, const char* (IGSHARP_CALL *getter)(void* user_data, int32_t idx), void* user_data, int32_t items_count, int32_t height_in_items);
 
 // Widgets: Data Plotting
-IGSHARP_API void IGSharp_PlotLines(const char* label, const float* values, int values_count, int values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size, int stride);
-IGSHARP_API void IGSharp_PlotLinesCallback(const char* label, float (*values_getter)(void* data, int idx), void* data, int values_count, int values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size);
-IGSHARP_API void IGSharp_PlotHistogram(const char* label, const float* values, int values_count, int values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size, int stride);
-IGSHARP_API void IGSharp_PlotHistogramCallback(const char* label, float (*values_getter)(void* data, int idx), void* data, int values_count, int values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size);
+IGSHARP_API void IGSHARP_CALL IGSharp_PlotLines(const char* label, const float* values, int32_t values_count, int32_t values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size, int32_t stride);
+IGSHARP_API void IGSHARP_CALL IGSharp_PlotLinesCallback(const char* label, float (IGSHARP_CALL *values_getter)(void* data, int32_t idx), void* data, int32_t values_count, int32_t values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size);
+IGSHARP_API void IGSHARP_CALL IGSharp_PlotHistogram(const char* label, const float* values, int32_t values_count, int32_t values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size, int32_t stride);
+IGSHARP_API void IGSHARP_CALL IGSharp_PlotHistogramCallback(const char* label, float (IGSHARP_CALL *values_getter)(void* data, int32_t idx), void* data, int32_t values_count, int32_t values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size);
 
 // Widgets: Value() Helpers. Output single value in "name: value" format
-IGSHARP_API void IGSharp_ValueBool(const char* prefix, bool b);
-IGSHARP_API void IGSharp_ValueInt(const char* prefix, int v);
-IGSHARP_API void IGSharp_ValueUInt(const char* prefix, unsigned int v);
-IGSHARP_API void IGSharp_ValueFloat(const char* prefix, float v, const char* float_format);
+IGSHARP_API void IGSHARP_CALL IGSharp_ValueBool(const char* prefix, bool b);
+IGSHARP_API void IGSHARP_CALL IGSharp_ValueInt(const char* prefix, int32_t v);
+IGSHARP_API void IGSHARP_CALL IGSharp_ValueUInt(const char* prefix, uint32_t v);
+IGSHARP_API void IGSHARP_CALL IGSharp_ValueFloat(const char* prefix, float v, const char* float_format);
 
 // Widgets: Menus
-IGSHARP_API bool IGSharp_BeginMenuBar(void);
-IGSHARP_API void IGSharp_EndMenuBar(void);
-IGSHARP_API bool IGSharp_BeginMainMenuBar(void);
-IGSHARP_API void IGSharp_EndMainMenuBar(void);
-IGSHARP_API bool IGSharp_BeginMenu(const char* label, bool enabled);
-IGSHARP_API void IGSharp_EndMenu(void);
-IGSHARP_API bool IGSharp_MenuItem(const char* label, const char* shortcut, bool selected, bool enabled);
-IGSHARP_API bool IGSharp_MenuItemPtr(const char* label, const char* shortcut, bool* p_selected, bool enabled);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginMenuBar(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_EndMenuBar(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginMainMenuBar(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_EndMainMenuBar(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginMenu(const char* label, bool enabled);
+IGSHARP_API void IGSHARP_CALL IGSharp_EndMenu(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_MenuItem(const char* label, const char* shortcut, bool selected, bool enabled);
+IGSHARP_API bool IGSHARP_CALL IGSharp_MenuItemPtr(const char* label, const char* shortcut, bool* p_selected, bool enabled);
 
 // Tooltips
-IGSHARP_API bool IGSharp_BeginTooltip(void);
-IGSHARP_API void IGSharp_EndTooltip(void);
-IGSHARP_API void IGSharp_SetTooltip(const char* text);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginTooltip(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_EndTooltip(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetTooltip(const char* text);
 
 // Tooltips: helpers for showing a tooltip when hovering an item
-IGSHARP_API bool IGSharp_BeginItemTooltip(void);
-IGSHARP_API void IGSharp_SetItemTooltip(const char* text);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginItemTooltip(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetItemTooltip(const char* text);
 
 // Popups, Modals
-IGSHARP_API bool IGSharp_BeginPopup(const char* str_id, int flags);
-IGSHARP_API bool IGSharp_BeginPopupModal(const char* name, bool* p_open, int flags);
-IGSHARP_API void IGSharp_EndPopup(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginPopup(const char* str_id, int32_t flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginPopupModal(const char* name, bool* p_open, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_EndPopup(void);
 
 // Popups: open/close functions
-IGSHARP_API void IGSharp_OpenPopup(const char* str_id, int popup_flags);
-IGSHARP_API void IGSharp_OpenPopupID(unsigned int id, int popup_flags);
-IGSHARP_API void IGSharp_OpenPopupOnItemClick(const char* str_id, int popup_flags);
-IGSHARP_API void IGSharp_CloseCurrentPopup(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_OpenPopup(const char* str_id, int32_t popup_flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_OpenPopupID(uint32_t id, int32_t popup_flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_OpenPopupOnItemClick(const char* str_id, int32_t popup_flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_CloseCurrentPopup(void);
 
 // Popups: Open+Begin popup combined functions helpers to create context menus.
-IGSHARP_API bool IGSharp_BeginPopupContextItem(const char* str_id, int popup_flags);
-IGSHARP_API bool IGSharp_BeginPopupContextWindow(const char* str_id, int popup_flags);
-IGSHARP_API bool IGSharp_BeginPopupContextVoid(const char* str_id, int popup_flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginPopupContextItem(const char* str_id, int32_t popup_flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginPopupContextWindow(const char* str_id, int32_t popup_flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginPopupContextVoid(const char* str_id, int32_t popup_flags);
 
 // Popups: query functions
-IGSHARP_API bool IGSharp_IsPopupOpen(const char* str_id, int flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_IsPopupOpen(const char* str_id, int32_t flags);
 
 // Tables
-IGSHARP_API bool IGSharp_BeginTable(const char* str_id, int columns, int flags, IGSharp_Vec2 outer_size, float inner_width);
-IGSHARP_API void IGSharp_EndTable(void);
-IGSHARP_API void IGSharp_TableNextRow(int row_flags, float min_row_height);
-IGSHARP_API bool IGSharp_TableNextColumn(void);
-IGSHARP_API bool IGSharp_TableSetColumnIndex(int column_n);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginTable(const char* str_id, int32_t columns, int32_t flags, IGSharp_Vec2 outer_size, float inner_width);
+IGSHARP_API void IGSHARP_CALL IGSharp_EndTable(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_TableNextRow(int32_t row_flags, float min_row_height);
+IGSHARP_API bool IGSHARP_CALL IGSharp_TableNextColumn(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_TableSetColumnIndex(int32_t column_n);
 
 // Tables: Headers & Columns declaration
-IGSHARP_API void IGSharp_TableSetupColumn(const char* label, int flags, float init_width_or_weight, unsigned int user_id);
-IGSHARP_API void IGSharp_TableSetupScrollFreeze(int cols, int rows);
-IGSHARP_API void IGSharp_TableHeader(const char* label);
-IGSHARP_API void IGSharp_TableHeadersRow(void);
-IGSHARP_API void IGSharp_TableAngledHeadersRow(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_TableSetupColumn(const char* label, int32_t flags, float init_width_or_weight, uint32_t user_id);
+IGSHARP_API void IGSHARP_CALL IGSharp_TableSetupScrollFreeze(int32_t cols, int32_t rows);
+IGSHARP_API void IGSHARP_CALL IGSharp_TableHeader(const char* label);
+IGSHARP_API void IGSHARP_CALL IGSharp_TableHeadersRow(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_TableAngledHeadersRow(void);
 
 // Tables: Sorting & Miscellaneous functions
-IGSHARP_API IGSharp_TableSortSpecs* IGSharp_TableGetSortSpecs(void);
-IGSHARP_API int                     IGSharp_TableGetColumnCount(void);
-IGSHARP_API int                     IGSharp_TableGetColumnIndex(void);
-IGSHARP_API int                     IGSharp_TableGetRowIndex(void);
-IGSHARP_API const char*             IGSharp_TableGetColumnName(int column_n);
-IGSHARP_API int                     IGSharp_TableGetColumnFlags(int column_n);
-IGSHARP_API void                    IGSharp_TableSetColumnEnabled(int column_n, bool v);
-IGSHARP_API int                     IGSharp_TableGetHoveredColumn(void);
-IGSHARP_API void                    IGSharp_TableSetBgColor(int target, unsigned int color, int column_n);
+IGSHARP_API IGSharp_TableSortSpecs* IGSHARP_CALL IGSharp_TableGetSortSpecs(void);
+IGSHARP_API int32_t                     IGSHARP_CALL IGSharp_TableGetColumnCount(void);
+IGSHARP_API int32_t                     IGSHARP_CALL IGSharp_TableGetColumnIndex(void);
+IGSHARP_API int32_t                     IGSHARP_CALL IGSharp_TableGetRowIndex(void);
+IGSHARP_API const char*             IGSHARP_CALL IGSharp_TableGetColumnName(int32_t column_n);
+IGSHARP_API int32_t                     IGSHARP_CALL IGSharp_TableGetColumnFlags(int32_t column_n);
+IGSHARP_API void                    IGSHARP_CALL IGSharp_TableSetColumnEnabled(int32_t column_n, bool v);
+IGSHARP_API int32_t                     IGSHARP_CALL IGSharp_TableGetHoveredColumn(void);
+IGSHARP_API void                    IGSHARP_CALL IGSharp_TableSetBgColor(int32_t target, uint32_t color, int32_t column_n);
 
 // Legacy Columns API (prefer using Tables!)
-IGSHARP_API void  IGSharp_Columns(int count, const char* id, bool borders);
-IGSHARP_API void  IGSharp_NextColumn(void);
-IGSHARP_API int   IGSharp_GetColumnIndex(void);
-IGSHARP_API float IGSharp_GetColumnWidth(int column_index);
-IGSHARP_API void  IGSharp_SetColumnWidth(int column_index, float width);
-IGSHARP_API float IGSharp_GetColumnOffset(int column_index);
-IGSHARP_API void  IGSharp_SetColumnOffset(int column_index, float offset_x);
-IGSHARP_API int   IGSharp_GetColumnsCount(void);
+IGSHARP_API void  IGSHARP_CALL IGSharp_Columns(int32_t count, const char* id, bool borders);
+IGSHARP_API void  IGSHARP_CALL IGSharp_NextColumn(void);
+IGSHARP_API int32_t   IGSHARP_CALL IGSharp_GetColumnIndex(void);
+IGSHARP_API float IGSHARP_CALL IGSharp_GetColumnWidth(int32_t column_index);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SetColumnWidth(int32_t column_index, float width);
+IGSHARP_API float IGSHARP_CALL IGSharp_GetColumnOffset(int32_t column_index);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SetColumnOffset(int32_t column_index, float offset_x);
+IGSHARP_API int32_t   IGSHARP_CALL IGSharp_GetColumnsCount(void);
 
 // Tab Bars, Tabs
-IGSHARP_API bool IGSharp_BeginTabBar(const char* str_id, int flags);
-IGSHARP_API void IGSharp_EndTabBar(void);
-IGSHARP_API bool IGSharp_BeginTabItem(const char* label, bool* p_open, int flags);
-IGSHARP_API void IGSharp_EndTabItem(void);
-IGSHARP_API bool IGSharp_TabItemButton(const char* label, int flags);
-IGSHARP_API void IGSharp_SetTabItemClosed(const char* tab_or_docked_window_label);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginTabBar(const char* str_id, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_EndTabBar(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_BeginTabItem(const char* label, bool* p_open, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_EndTabItem(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_TabItemButton(const char* label, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetTabItemClosed(const char* tab_or_docked_window_label);
 
 // Logging/Capture
 // - All text output from the interface can be captured into tty/file/clipboard. By default, tree nodes are automatically opened during logging.
-IGSHARP_API void IGSharp_LogToTTY(int auto_open_depth);
-IGSHARP_API void IGSharp_LogToFile(int auto_open_depth, const char* filename);
-IGSHARP_API void IGSharp_LogToClipboard(int auto_open_depth);
-IGSHARP_API void IGSharp_LogFinish(void);
-IGSHARP_API void IGSharp_LogButtons(void);
-IGSHARP_API void IGSharp_LogText(const char* text);
+IGSHARP_API void IGSHARP_CALL IGSharp_LogToTTY(int32_t auto_open_depth);
+IGSHARP_API void IGSHARP_CALL IGSharp_LogToFile(int32_t auto_open_depth, const char* filename);
+IGSHARP_API void IGSHARP_CALL IGSharp_LogToClipboard(int32_t auto_open_depth);
+IGSHARP_API void IGSHARP_CALL IGSharp_LogFinish(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_LogButtons(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_LogText(const char* text);
 
 // Drag and Drop
-IGSHARP_API bool             IGSharp_BeginDragDropSource(int flags);
-IGSHARP_API bool             IGSharp_SetDragDropPayload(const char* type, const void* data, size_t sz, int cond);
-IGSHARP_API void             IGSharp_EndDragDropSource(void);
-IGSHARP_API bool             IGSharp_BeginDragDropTarget(void);
-IGSHARP_API IGSharp_Payload* IGSharp_AcceptDragDropPayload(const char* type, int flags);
-IGSHARP_API void             IGSharp_EndDragDropTarget(void);
-IGSHARP_API IGSharp_Payload* IGSharp_GetDragDropPayload(void);
+IGSHARP_API bool             IGSHARP_CALL IGSharp_BeginDragDropSource(int32_t flags);
+IGSHARP_API bool             IGSHARP_CALL IGSharp_SetDragDropPayload(const char* type, const void* data, size_t sz, int32_t cond);
+IGSHARP_API void             IGSHARP_CALL IGSharp_EndDragDropSource(void);
+IGSHARP_API bool             IGSHARP_CALL IGSharp_BeginDragDropTarget(void);
+IGSHARP_API IGSharp_Payload* IGSHARP_CALL IGSharp_AcceptDragDropPayload(const char* type, int32_t flags);
+IGSHARP_API void             IGSHARP_CALL IGSharp_EndDragDropTarget(void);
+IGSHARP_API IGSharp_Payload* IGSHARP_CALL IGSharp_GetDragDropPayload(void);
 
 // Disabling [BETA API]
-IGSHARP_API void IGSharp_BeginDisabled(bool disabled);
-IGSHARP_API void IGSharp_EndDisabled(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_BeginDisabled(bool disabled);
+IGSHARP_API void IGSHARP_CALL IGSharp_EndDisabled(void);
 
 // Clipping
-IGSHARP_API void IGSharp_PushClipRect(IGSharp_Vec2 clip_rect_min, IGSharp_Vec2 clip_rect_max, bool intersect_with_current_clip_rect);
-IGSHARP_API void IGSharp_PopClipRect(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_PushClipRect(IGSharp_Vec2 clip_rect_min, IGSharp_Vec2 clip_rect_max, bool intersect_with_current_clip_rect);
+IGSHARP_API void IGSHARP_CALL IGSharp_PopClipRect(void);
 
 // Focus, Activation
-IGSHARP_API void IGSharp_SetItemDefaultFocus(void);
-IGSHARP_API void IGSharp_SetKeyboardFocusHere(int offset);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetItemDefaultFocus(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetKeyboardFocusHere(int32_t offset);
 
 // Keyboard/Gamepad Navigation
-IGSHARP_API void IGSharp_SetNavCursorVisible(bool visible);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetNavCursorVisible(bool visible);
 
 // Overlapping mode
-IGSHARP_API void IGSharp_SetNextItemAllowOverlap(void);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetNextItemAllowOverlap(void);
 
 // Item/Widgets Utilities and Query Functions
-IGSHARP_API bool         IGSharp_IsItemHovered(int flags);
-IGSHARP_API bool         IGSharp_IsItemActive(void);
-IGSHARP_API bool         IGSharp_IsItemFocused(void);
-IGSHARP_API bool         IGSharp_IsItemClicked(int mouse_button);
-IGSHARP_API bool         IGSharp_IsItemVisible(void);
-IGSHARP_API bool         IGSharp_IsItemEdited(void);
-IGSHARP_API bool         IGSharp_IsItemActivated(void);
-IGSHARP_API bool         IGSharp_IsItemDeactivated(void);
-IGSHARP_API bool         IGSharp_IsItemDeactivatedAfterEdit(void);
-IGSHARP_API bool         IGSharp_IsItemToggledOpen(void);
-IGSHARP_API bool         IGSharp_IsAnyItemHovered(void);
-IGSHARP_API bool         IGSharp_IsAnyItemActive(void);
-IGSHARP_API bool         IGSharp_IsAnyItemFocused(void);
-IGSHARP_API unsigned int IGSharp_GetItemID(void);
-IGSHARP_API IGSharp_Vec2 IGSharp_GetItemRectMin(void);
-IGSHARP_API IGSharp_Vec2 IGSharp_GetItemRectMax(void);
-IGSHARP_API IGSharp_Vec2 IGSharp_GetItemRectSize(void);
-IGSHARP_API int          IGSharp_GetItemFlags(void); // ImGuiItemFlags
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsItemHovered(int32_t flags);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsItemActive(void);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsItemFocused(void);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsItemClicked(int32_t mouse_button);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsItemVisible(void);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsItemEdited(void);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsItemActivated(void);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsItemDeactivated(void);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsItemDeactivatedAfterEdit(void);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsItemToggledOpen(void);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsAnyItemHovered(void);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsAnyItemActive(void);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsAnyItemFocused(void);
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_GetItemID(void);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_GetItemRectMin(void);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_GetItemRectMax(void);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_GetItemRectSize(void);
+IGSHARP_API int32_t          IGSHARP_CALL IGSharp_GetItemFlags(void);
+// delay < 0 uses IO.MouseSingleClickDelay. Returns 0, delayed single click (1), or repeated clicks (2+).
+IGSHARP_API int32_t IGSHARP_CALL IGSharp_GetItemClickedCountWithSingleClickDelay(int32_t mouse_button, float delay); // ImGuiItemFlags
 
 // Viewports
-IGSHARP_API IGSharp_Viewport* IGSharp_GetMainViewport(void);
+IGSHARP_API IGSharp_Viewport* IGSHARP_CALL IGSharp_GetMainViewport(void);
 
 // Background/Foreground Draw Lists
-IGSHARP_API IGSharp_DrawList* IGSharp_GetBackgroundDrawList(void);
-IGSHARP_API IGSharp_DrawList* IGSharp_GetForegroundDrawList(void);
+IGSHARP_API IGSharp_DrawList* IGSHARP_CALL IGSharp_GetBackgroundDrawList(void);
+IGSHARP_API IGSharp_DrawList* IGSHARP_CALL IGSharp_GetForegroundDrawList(void);
 
 // Miscellaneous Utilities
-IGSHARP_API bool                        IGSharp_IsRectVisible(IGSharp_Vec2 size);
-IGSHARP_API bool                        IGSharp_IsRectVisibleRange(IGSharp_Vec2 rect_min, IGSharp_Vec2 rect_max);
-IGSHARP_API double                      IGSharp_GetTime(void);
-IGSHARP_API int                         IGSharp_GetFrameCount(void);
-IGSHARP_API IGSharp_DrawListSharedData* IGSharp_GetDrawListSharedData(void);
-IGSHARP_API const char*                 IGSharp_GetStyleColorName(int idx);
-IGSHARP_API void                        IGSharp_SetStateStorage(IGSharp_Storage* storage);
-IGSHARP_API IGSharp_Storage*            IGSharp_GetStateStorage(void);
+IGSHARP_API bool                        IGSHARP_CALL IGSharp_IsRectVisible(IGSharp_Vec2 size);
+IGSHARP_API bool                        IGSHARP_CALL IGSharp_IsRectVisibleRange(IGSharp_Vec2 rect_min, IGSharp_Vec2 rect_max);
+IGSHARP_API double                      IGSHARP_CALL IGSharp_GetTime(void);
+IGSHARP_API int32_t                         IGSHARP_CALL IGSharp_GetFrameCount(void);
+IGSHARP_API IGSharp_DrawListSharedData* IGSHARP_CALL IGSharp_GetDrawListSharedData(void);
+IGSHARP_API const char*                 IGSHARP_CALL IGSharp_GetStyleColorName(int32_t idx);
+IGSHARP_API void                        IGSHARP_CALL IGSharp_SetStateStorage(IGSharp_Storage* storage);
+IGSHARP_API IGSharp_Storage*            IGSHARP_CALL IGSharp_GetStateStorage(void);
 
 // Text Utilities
-IGSHARP_API IGSharp_Vec2 IGSharp_CalcTextSize(const char* text, const char* text_end, bool hide_text_after_double_hash, float wrap_width);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_CalcTextSize(const char* text, size_t text_length, bool hide_text_after_double_hash, float wrap_width);
 
 // Color Utilities
-IGSHARP_API IGSharp_Vec4 IGSharp_ColorConvertU32ToFloat4(unsigned int in);
-IGSHARP_API unsigned int IGSharp_ColorConvertFloat4ToU32(IGSharp_Vec4 in);
-IGSHARP_API void         IGSharp_ColorConvertRGBtoHSV(float r, float g, float b, float* out_h, float* out_s, float* out_v);
-IGSHARP_API void         IGSharp_ColorConvertHSVtoRGB(float h, float s, float v, float* out_r, float* out_g, float* out_b);
+IGSHARP_API IGSharp_Vec4 IGSHARP_CALL IGSharp_ColorConvertU32ToFloat4(uint32_t in);
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_ColorConvertFloat4ToU32(IGSharp_Vec4 in);
+IGSHARP_API void         IGSHARP_CALL IGSharp_ColorConvertRGBtoHSV(float r, float g, float b, float* out_h, float* out_s, float* out_v);
+IGSHARP_API void         IGSHARP_CALL IGSharp_ColorConvertHSVtoRGB(float h, float s, float v, float* out_r, float* out_g, float* out_b);
 
 // Inputs Utilities: Raw Keyboard/Mouse/Gamepad Access
-IGSHARP_API bool        IGSharp_IsKeyDown(int key);
-IGSHARP_API bool        IGSharp_IsKeyPressed(int key, bool repeat);
-IGSHARP_API bool        IGSharp_IsKeyReleased(int key);
-IGSHARP_API bool        IGSharp_IsKeyChordPressed(int key_chord);
-IGSHARP_API int         IGSharp_GetKeyPressedAmount(int key, float repeat_delay, float rate);
-IGSHARP_API const char* IGSharp_GetKeyName(int key);
-IGSHARP_API void        IGSharp_SetNextFrameWantCaptureKeyboard(bool want_capture_keyboard);
+IGSHARP_API bool        IGSHARP_CALL IGSharp_IsKeyDown(int32_t key);
+IGSHARP_API bool        IGSHARP_CALL IGSharp_IsKeyPressed(int32_t key, bool repeat);
+IGSHARP_API bool        IGSHARP_CALL IGSharp_IsKeyReleased(int32_t key);
+IGSHARP_API bool        IGSHARP_CALL IGSharp_IsKeyChordPressed(int32_t key_chord);
+IGSHARP_API int32_t         IGSHARP_CALL IGSharp_GetKeyPressedAmount(int32_t key, float repeat_delay, float rate);
+IGSHARP_API const char* IGSHARP_CALL IGSharp_GetKeyName(int32_t key);
+IGSHARP_API void        IGSHARP_CALL IGSharp_SetNextFrameWantCaptureKeyboard(bool want_capture_keyboard);
 
 // Inputs Utilities: Shortcut Testing & Routing
-IGSHARP_API bool IGSharp_Shortcut(int key_chord, int flags);
-IGSHARP_API void IGSharp_SetNextItemShortcut(int key_chord, int flags);
+IGSHARP_API bool IGSHARP_CALL IGSharp_Shortcut(int32_t key_chord, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_SetNextItemShortcut(int32_t key_chord, int32_t flags);
 
 // Inputs Utilities: Key/Input Ownership
-IGSHARP_API void IGSharp_SetItemKeyOwner(int key);
+// Returns true when ownership was requested for the last item.
+IGSHARP_API bool IGSHARP_CALL IGSharp_SetItemKeyOwner(int32_t key);
 
 // Inputs Utilities: Mouse
-IGSHARP_API bool         IGSharp_IsMouseDown(int button);
-IGSHARP_API bool         IGSharp_IsMouseClicked(int button, bool repeat);
-IGSHARP_API bool         IGSharp_IsMouseReleased(int button);
-IGSHARP_API bool         IGSharp_IsMouseDoubleClicked(int button);
-IGSHARP_API bool         IGSharp_IsMouseReleasedWithDelay(int button, float delay);
-IGSHARP_API int          IGSharp_GetMouseClickedCount(int button);
-IGSHARP_API bool         IGSharp_IsMouseHoveringRect(IGSharp_Vec2 r_min, IGSharp_Vec2 r_max, bool clip);
-IGSHARP_API bool         IGSharp_IsMousePosValid(const IGSharp_Vec2* mouse_pos);
-IGSHARP_API bool         IGSharp_IsAnyMouseDown(void);
-IGSHARP_API IGSharp_Vec2 IGSharp_GetMousePos(void);
-IGSHARP_API IGSharp_Vec2 IGSharp_GetMousePosOnOpeningCurrentPopup(void);
-IGSHARP_API bool         IGSharp_IsMouseDragging(int button, float lock_threshold);
-IGSHARP_API IGSharp_Vec2 IGSharp_GetMouseDragDelta(int button, float lock_threshold);
-IGSHARP_API void         IGSharp_ResetMouseDragDelta(int button);
-IGSHARP_API int          IGSharp_GetMouseCursor(void);
-IGSHARP_API void         IGSharp_SetMouseCursor(int cursor_type);
-IGSHARP_API void         IGSharp_SetNextFrameWantCaptureMouse(bool want_capture_mouse);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsMouseDown(int32_t button);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsMouseClicked(int32_t button, bool repeat);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsMouseReleased(int32_t button);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsMouseDoubleClicked(int32_t button);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsMouseReleasedWithDelay(int32_t button, float delay);
+IGSHARP_API int32_t          IGSHARP_CALL IGSharp_GetMouseClickedCount(int32_t button);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsMouseHoveringRect(IGSharp_Vec2 r_min, IGSharp_Vec2 r_max, bool clip);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsMousePosValid(const IGSharp_Vec2* mouse_pos);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsAnyMouseDown(void);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_GetMousePos(void);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_GetMousePosOnOpeningCurrentPopup(void);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_IsMouseDragging(int32_t button, float lock_threshold);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_GetMouseDragDelta(int32_t button, float lock_threshold);
+IGSHARP_API void         IGSHARP_CALL IGSharp_ResetMouseDragDelta(int32_t button);
+IGSHARP_API int32_t          IGSHARP_CALL IGSharp_GetMouseCursor(void);
+IGSHARP_API void         IGSHARP_CALL IGSharp_SetMouseCursor(int32_t cursor_type);
+IGSHARP_API void         IGSHARP_CALL IGSharp_SetNextFrameWantCaptureMouse(bool want_capture_mouse);
 
 // Clipboard Utilities
-IGSHARP_API const char* IGSharp_GetClipboardText(void);
-IGSHARP_API void        IGSharp_SetClipboardText(const char* text);
+IGSHARP_API const char* IGSHARP_CALL IGSharp_GetClipboardText(void);
+IGSHARP_API void        IGSHARP_CALL IGSharp_SetClipboardText(const char* text);
 
 // Settings/.Ini Utilities
-IGSHARP_API void        IGSharp_LoadIniSettingsFromDisk(const char* ini_filename);
-IGSHARP_API void        IGSharp_LoadIniSettingsFromMemory(const char* ini_data, size_t ini_size);
-IGSHARP_API void        IGSharp_SaveIniSettingsToDisk(const char* ini_filename);
-IGSHARP_API const char* IGSharp_SaveIniSettingsToMemory(size_t* out_ini_size);
+IGSHARP_API void        IGSHARP_CALL IGSharp_LoadIniSettingsFromDisk(const char* ini_filename);
+IGSHARP_API void        IGSHARP_CALL IGSharp_LoadIniSettingsFromMemory(const char* ini_data, size_t ini_size);
+IGSHARP_API void        IGSHARP_CALL IGSharp_SaveIniSettingsToDisk(const char* ini_filename);
+IGSHARP_API const char* IGSHARP_CALL IGSharp_SaveIniSettingsToMemory(size_t* out_ini_size);
 
 // Debug Utilities
-IGSHARP_API void IGSharp_DebugTextEncoding(const char* text);
-IGSHARP_API void IGSharp_DebugFlashStyleColor(int idx); // ImGuiCol
-IGSHARP_API void IGSharp_DebugStartItemPicker(void);
-IGSHARP_API bool IGSharp_DebugCheckVersionAndDataLayout(const char* version_str, size_t sz_io, size_t sz_style, size_t sz_vec2, size_t sz_vec4, size_t sz_drawvert, size_t sz_drawidx);
-IGSHARP_API void IGSharp_DebugLog(const char* text);
+IGSHARP_API void IGSHARP_CALL IGSharp_DebugTextEncoding(const char* text);
+IGSHARP_API void IGSHARP_CALL IGSharp_DebugFlashStyleColor(int32_t idx); // ImGuiCol
+IGSHARP_API void IGSHARP_CALL IGSharp_DebugStartItemPicker(void);
+IGSHARP_API bool IGSHARP_CALL IGSharp_DebugCheckVersionAndDataLayout(const char* version_str, size_t sz_io, size_t sz_style, size_t sz_vec2, size_t sz_vec4, size_t sz_drawvert, size_t sz_drawidx);
+IGSHARP_API void IGSHARP_CALL IGSharp_DebugLog(const char* text);
 
 // Memory Allocators (see IGSharp_MemAllocFunc/IGSharp_MemFreeFunc typedefs in the forward declarations section)
-IGSHARP_API void  IGSharp_SetAllocatorFunctions(IGSharp_MemAllocFunc alloc_func, IGSharp_MemFreeFunc free_func, void* user_data);
-IGSHARP_API void  IGSharp_GetAllocatorFunctions(IGSharp_MemAllocFunc* p_alloc_func, IGSharp_MemFreeFunc* p_free_func, void** p_user_data);
-IGSHARP_API void* IGSharp_MemAlloc(size_t size);
-IGSHARP_API void  IGSharp_MemFree(void* ptr);
+IGSHARP_API void  IGSHARP_CALL IGSharp_SetAllocatorFunctions(IGSharp_MemAllocFunc alloc_func, IGSharp_MemFreeFunc free_func, void* user_data);
+IGSHARP_API void  IGSHARP_CALL IGSharp_GetAllocatorFunctions(IGSharp_MemAllocFunc* p_alloc_func, IGSharp_MemFreeFunc* p_free_func, void** p_user_data);
+IGSHARP_API void* IGSHARP_CALL IGSharp_MemAlloc(size_t size);
+IGSHARP_API void  IGSHARP_CALL IGSharp_MemFree(void* ptr);
 
 //-----------------------------------------------------------------------------
 // [SECTION] Flags & Enumerations
@@ -725,7 +746,7 @@ IGSHARP_API void  IGSharp_MemFree(void* ptr);
 // IGSharp_WindowFlags
 // Mirrored from upstream ImGuiWindowFlags_. Flags for Begin(), BeginChild().
 // Values must match upstream exactly — validated per-value by static_assert in
-// imgui_sharp_layout_check.cpp. Passed to functions as plain 'int'.
+// imgui_sharp_layout_check.cpp. Passed to functions as plain 'int32_t'.
 typedef enum {
     IGSharp_WindowFlags_None                      = 0,
     IGSharp_WindowFlags_NoTitleBar                = 1 << 0,   // Disable title-bar
@@ -779,23 +800,27 @@ typedef enum {
 // IGSharp_ItemFlags
 // Mirrored from upstream Dear ImGui (enum ImGuiItemFlags_). Values must match
 // upstream exactly — validated per-value by static_assert in imgui_sharp_layout_check.cpp.
-// Flags: for PushItemFlag(), shared by all items. Passed to/returned from functions as plain int.
+// Flags: for PushItemFlag(), shared by all items. Passed to/returned from functions as plain int32_t.
 typedef enum {
-    IGSharp_ItemFlags_None                 = 0,
-    IGSharp_ItemFlags_NoTabStop            = 1 << 0,   // Disable keyboard tabbing.
-    IGSharp_ItemFlags_NoNav                = 1 << 1,   // Disable any form of focusing (keyboard/gamepad directional navigation and SetKeyboardFocusHere() calls).
-    IGSharp_ItemFlags_NoNavDefaultFocus    = 1 << 2,   // Disable item being a candidate for default focus (e.g. used by title bar items).
-    IGSharp_ItemFlags_ButtonRepeat         = 1 << 3,   // Any button-like behavior will have repeat mode enabled.
-    IGSharp_ItemFlags_AutoClosePopups      = 1 << 4,   // MenuItem()/Selectable() automatically close their parent popup window.
-    IGSharp_ItemFlags_AllowDuplicateId     = 1 << 5,   // Allow submitting an item with the same identifier as an item already submitted this frame without triggering a warning tooltip.
-    IGSharp_ItemFlags_Disabled             = 1 << 6,   // Disable interactions. Used by BeginDisabled()/EndDisabled(); read back via GetItemFlags().
+    IGSharp_ItemFlags_None                     = 0,        // Default:
+    IGSharp_ItemFlags_NoTabStop                = 1 << 0,   // false    // Disable keyboard tabbing. This is a "lighter" version of IGSharp_ItemFlags_NoNav.
+    IGSharp_ItemFlags_NoNav                    = 1 << 1,   // false    // Disable any form of focusing: keyboard/gamepad directional navigation and SetKeyboardFocusHere() calls.
+    IGSharp_ItemFlags_NoNavDefaultFocus        = 1 << 2,   // false    // Disable item being a candidate for default focus (e.g. used by title bar items).
+    IGSharp_ItemFlags_ButtonRepeat             = 1 << 3,   // false    // Any button-like behavior will have repeat mode enabled (based on io.KeyRepeatDelay and io.KeyRepeatRate values). Note that you can also call IsItemActive() after any button to tell if it is being held.
+    IGSharp_ItemFlags_AutoClosePopups          = 1 << 4,   // true     // MenuItem()/Selectable() automatically close their parent popup window.
+    IGSharp_ItemFlags_AllowDuplicateId         = 1 << 5,   // false    // Allow submitting an item with the same identifier as an item already submitted this frame without triggering a warning tooltip if io.ConfigDebugHighlightIdConflicts is set.
+    IGSharp_ItemFlags_Disabled                 = 1 << 6,   // false    // [Internal] Disable interactions. DOES NOT affect visuals. This is used by BeginDisabled()/EndDisabled() and only provided here so you can read back via GetItemFlags().
+    IGSharp_ItemFlags_LiveEditOnInputText      = 1 << 7,   // true     // InputText: apply keyboard edits to backing value while typing. Otherwise, edits are applied when validating, tabbing out or losing focus.
+    IGSharp_ItemFlags_LiveEditOnInputScalar    = 1 << 8,   // false    // DragXXX, SliderXXX, InputScalar: apply keyboard edits to backing value while typing. Otherwise, edits are applied when validating, tabbing out or losing focus.
+    IGSharp_ItemFlags_LiveEditOnInput          = IGSharp_ItemFlags_LiveEditOnInputText | IGSharp_ItemFlags_LiveEditOnInputScalar,
+    IGSharp_ItemFlags_MixedValue               = 1 << 9,   // false    // [BETA] Represent a mixed/indeterminate value. Replace value label with "-" and apply edits on validation.
 } IGSharp_ItemFlags;
 
 // IGSharp_InputTextFlags
 // Flags for InputText(), InputTextMultiline(), InputTextWithHint().
 // Mirrored from upstream ImGuiInputTextFlags_; values must match exactly —
 // validated per-value by static_assert in imgui_sharp_layout_check.cpp.
-// Passed to functions as plain int (see ImGuiInputTextFlags alias below).
+// Passed to functions as plain int32_t (see ImGuiInputTextFlags alias below).
 typedef enum {
     IGSharp_InputTextFlags_None                = 0,
     // Basic filters (also see IGSharp_InputTextFlags_CallbackCharFilter)
@@ -879,7 +904,7 @@ typedef enum {
 } IGSharp_PopupFlags;
 
 // IGSharp_SelectableFlags
-// Flags for Selectable(). Mirror of ImGuiSelectableFlags_ — passed to functions as plain int.
+// Flags for Selectable(). Mirror of ImGuiSelectableFlags_ — passed to functions as plain int32_t.
 // Values validated per-value by static_assert in imgui_sharp_layout_check.cpp.
 typedef enum {
     IGSharp_SelectableFlags_None              = 0,
@@ -1007,13 +1032,13 @@ typedef enum {
 // IGSharp_DataType
 typedef enum {
     IGSharp_DataType_S8,        // signed char / char (with sensible compilers)
-    IGSharp_DataType_U8,        // unsigned char
+    IGSharp_DataType_U8,        // uint8_t
     IGSharp_DataType_S16,       // short
-    IGSharp_DataType_U16,       // unsigned short
-    IGSharp_DataType_S32,       // int
-    IGSharp_DataType_U32,       // unsigned int
-    IGSharp_DataType_S64,       // long long / __int64
-    IGSharp_DataType_U64,       // unsigned long long / unsigned __int64
+    IGSharp_DataType_U16,       // uint16_t
+    IGSharp_DataType_S32,       // int32_t
+    IGSharp_DataType_U32,       // uint32_t
+    IGSharp_DataType_S64,       // int64_t / __int64
+    IGSharp_DataType_U64,       // uint64_t / unsigned __int64
     IGSharp_DataType_Float,     // float
     IGSharp_DataType_Double,    // double
     IGSharp_DataType_Bool,      // bool (provided for user convenience, not supported by scalar widgets)
@@ -1192,117 +1217,121 @@ typedef enum {
 typedef enum {
     IGSharp_Col_Text,
     IGSharp_Col_TextDisabled,
-    IGSharp_Col_WindowBg,
-    IGSharp_Col_ChildBg,
-    IGSharp_Col_PopupBg,
+    IGSharp_Col_WindowBg,              // Background of normal windows
+    IGSharp_Col_ChildBg,               // Background of child windows
+    IGSharp_Col_PopupBg,               // Background of popups, menus, tooltips windows
     IGSharp_Col_Border,
     IGSharp_Col_BorderShadow,
-    IGSharp_Col_FrameBg,
+    IGSharp_Col_FrameBg,               // Background of checkbox, radio button, plot, slider, text input
     IGSharp_Col_FrameBgHovered,
     IGSharp_Col_FrameBgActive,
-    IGSharp_Col_TitleBg,
-    IGSharp_Col_TitleBgActive,
-    IGSharp_Col_TitleBgCollapsed,
+    IGSharp_Col_TitleBg,               // Title bar
+    IGSharp_Col_TitleBgActive,         // Title bar when focused
+    IGSharp_Col_TitleBgCollapsed,      // Title bar when collapsed
     IGSharp_Col_MenuBarBg,
     IGSharp_Col_ScrollbarBg,
     IGSharp_Col_ScrollbarGrab,
     IGSharp_Col_ScrollbarGrabHovered,
     IGSharp_Col_ScrollbarGrabActive,
-    IGSharp_Col_CheckMark,
+    IGSharp_Col_CheckMark,             // Checkbox tick and RadioButton circle
+    IGSharp_Col_CheckboxSelectedBg,    // Checkbox background when Selected, otherwise use FrameBg
     IGSharp_Col_SliderGrab,
     IGSharp_Col_SliderGrabActive,
     IGSharp_Col_Button,
     IGSharp_Col_ButtonHovered,
     IGSharp_Col_ButtonActive,
-    IGSharp_Col_Header,
+    IGSharp_Col_Header,                // Header* colors are used for CollapsingHeader, TreeNode, Selectable, MenuItem
     IGSharp_Col_HeaderHovered,
     IGSharp_Col_HeaderActive,
     IGSharp_Col_Separator,
     IGSharp_Col_SeparatorHovered,
     IGSharp_Col_SeparatorActive,
-    IGSharp_Col_ResizeGrip,
+    IGSharp_Col_ResizeGrip,            // Resize grip in lower-right and lower-left corners of windows.
     IGSharp_Col_ResizeGripHovered,
     IGSharp_Col_ResizeGripActive,
-    IGSharp_Col_InputTextCursor,
-    IGSharp_Col_TabHovered,
-    IGSharp_Col_Tab,
-    IGSharp_Col_TabSelected,
-    IGSharp_Col_TabSelectedOverline,
-    IGSharp_Col_TabDimmed,
-    IGSharp_Col_TabDimmedSelected,
-    IGSharp_Col_TabDimmedSelectedOverline,
+    IGSharp_Col_InputTextCursor,       // InputText cursor/caret
+    IGSharp_Col_TabHovered,            // Tab background, when hovered
+    IGSharp_Col_Tab,                   // Tab background, when tab-bar is focused & tab is unselected
+    IGSharp_Col_TabSelected,           // Tab background, when tab-bar is focused & tab is selected
+    IGSharp_Col_TabSelectedOverline,   // Tab horizontal overline, when tab-bar is focused & tab is selected
+    IGSharp_Col_TabDimmed,             // Tab background, when tab-bar is unfocused & tab is unselected
+    IGSharp_Col_TabDimmedSelected,     // Tab background, when tab-bar is unfocused & tab is selected
+    IGSharp_Col_TabDimmedSelectedOverline,//..horizontal overline, when tab-bar is unfocused & tab is selected
     IGSharp_Col_PlotLines,
     IGSharp_Col_PlotLinesHovered,
     IGSharp_Col_PlotHistogram,
     IGSharp_Col_PlotHistogramHovered,
-    IGSharp_Col_TableHeaderBg,
-    IGSharp_Col_TableBorderStrong,
-    IGSharp_Col_TableBorderLight,
-    IGSharp_Col_TableRowBg,
-    IGSharp_Col_TableRowBgAlt,
-    IGSharp_Col_TextLink,
-    IGSharp_Col_TextSelectedBg,
-    IGSharp_Col_TreeLines,
-    IGSharp_Col_DragDropTarget,
-    IGSharp_Col_DragDropTargetBg,
-    IGSharp_Col_UnsavedMarker,
-    IGSharp_Col_NavCursor,
-    IGSharp_Col_NavWindowingHighlight,
-    IGSharp_Col_NavWindowingDimBg,
-    IGSharp_Col_ModalWindowDimBg,
+    IGSharp_Col_TableHeaderBg,         // Table header background
+    IGSharp_Col_TableBorderStrong,     // Table outer and header borders (prefer using Alpha=1.0 here)
+    IGSharp_Col_TableBorderLight,      // Table inner borders (prefer using Alpha=1.0 here)
+    IGSharp_Col_TableRowBg,            // Table row background (even rows)
+    IGSharp_Col_TableRowBgAlt,         // Table row background (odd rows)
+    IGSharp_Col_TextLink,              // Hyperlink color
+    IGSharp_Col_TextSelectedBg,        // Selected text inside an InputText
+    IGSharp_Col_TreeLines,             // Tree node hierarchy outlines when using ImGuiTreeNodeFlags_DrawLines
+    IGSharp_Col_DragDropTarget,        // Rectangle border highlighting a drop target
+    IGSharp_Col_DragDropTargetBg,      // Rectangle background highlighting a drop target
+    IGSharp_Col_UnsavedMarker,         // Unsaved Document marker (in window title and tabs)
+    IGSharp_Col_NavCursor,             // Color of keyboard/gamepad navigation cursor/rectangle, when visible
+    IGSharp_Col_NavWindowingHighlight, // Highlight window when using Ctrl+Tab
+    IGSharp_Col_NavWindowingDimBg,     // Darken/colorize entire screen behind the Ctrl+Tab window list, when active
+    IGSharp_Col_ModalWindowDimBg,      // Darken/colorize entire screen behind a modal window, when one is active
     IGSharp_Col_COUNT,
 } IGSharp_Col;
 
 // IGSharp_StyleVar
 // Enum: A variable identifier for styling (mirror of ImGuiStyleVar_)
 typedef enum {
-    IGSharp_StyleVar_Alpha,                       // float     Alpha
-    IGSharp_StyleVar_DisabledAlpha,               // float     DisabledAlpha
-    IGSharp_StyleVar_WindowPadding,               // ImVec2    WindowPadding
-    IGSharp_StyleVar_WindowRounding,              // float     WindowRounding
-    IGSharp_StyleVar_WindowBorderSize,            // float     WindowBorderSize
-    IGSharp_StyleVar_WindowMinSize,               // ImVec2    WindowMinSize
-    IGSharp_StyleVar_WindowTitleAlign,            // ImVec2    WindowTitleAlign
-    IGSharp_StyleVar_ChildRounding,               // float     ChildRounding
-    IGSharp_StyleVar_ChildBorderSize,             // float     ChildBorderSize
-    IGSharp_StyleVar_PopupRounding,               // float     PopupRounding
-    IGSharp_StyleVar_PopupBorderSize,             // float     PopupBorderSize
-    IGSharp_StyleVar_FramePadding,                // ImVec2    FramePadding
-    IGSharp_StyleVar_FrameRounding,               // float     FrameRounding
-    IGSharp_StyleVar_FrameBorderSize,             // float     FrameBorderSize
-    IGSharp_StyleVar_ItemSpacing,                 // ImVec2    ItemSpacing
-    IGSharp_StyleVar_ItemInnerSpacing,            // ImVec2    ItemInnerSpacing
-    IGSharp_StyleVar_IndentSpacing,               // float     IndentSpacing
-    IGSharp_StyleVar_CellPadding,                 // ImVec2    CellPadding
-    IGSharp_StyleVar_ScrollbarSize,               // float     ScrollbarSize
-    IGSharp_StyleVar_ScrollbarRounding,           // float     ScrollbarRounding
-    IGSharp_StyleVar_ScrollbarPadding,            // float     ScrollbarPadding
-    IGSharp_StyleVar_GrabMinSize,                 // float     GrabMinSize
-    IGSharp_StyleVar_GrabRounding,                // float     GrabRounding
-    IGSharp_StyleVar_ImageRounding,               // float     ImageRounding
-    IGSharp_StyleVar_ImageBorderSize,             // float     ImageBorderSize
-    IGSharp_StyleVar_TabRounding,                 // float     TabRounding
-    IGSharp_StyleVar_TabBorderSize,               // float     TabBorderSize
-    IGSharp_StyleVar_TabMinWidthBase,             // float     TabMinWidthBase
-    IGSharp_StyleVar_TabMinWidthShrink,           // float     TabMinWidthShrink
-    IGSharp_StyleVar_TabBarBorderSize,            // float     TabBarBorderSize
-    IGSharp_StyleVar_TabBarOverlineSize,          // float     TabBarOverlineSize
-    IGSharp_StyleVar_TableAngledHeadersAngle,     // float     TableAngledHeadersAngle
-    IGSharp_StyleVar_TableAngledHeadersTextAlign, // ImVec2    TableAngledHeadersTextAlign
-    IGSharp_StyleVar_TreeLinesSize,               // float     TreeLinesSize
-    IGSharp_StyleVar_TreeLinesRounding,           // float     TreeLinesRounding
-    IGSharp_StyleVar_ButtonTextAlign,             // ImVec2    ButtonTextAlign
-    IGSharp_StyleVar_SelectableTextAlign,         // ImVec2    SelectableTextAlign
-    IGSharp_StyleVar_SeparatorSize,               // float     SeparatorSize
-    IGSharp_StyleVar_SeparatorTextBorderSize,     // float     SeparatorTextBorderSize
-    IGSharp_StyleVar_SeparatorTextAlign,          // ImVec2    SeparatorTextAlign
-    IGSharp_StyleVar_SeparatorTextPadding,        // ImVec2    SeparatorTextPadding
-    IGSharp_StyleVar_COUNT,
+    IGSharp_StyleVar_Alpha,                    // float     Alpha
+    IGSharp_StyleVar_DisabledAlpha,            // float     DisabledAlpha
+    IGSharp_StyleVar_WindowPadding,            // ImVec2    WindowPadding
+    IGSharp_StyleVar_WindowRounding,           // float     WindowRounding
+    IGSharp_StyleVar_WindowBorderSize,         // float     WindowBorderSize
+    IGSharp_StyleVar_WindowMinSize,            // ImVec2    WindowMinSize
+    IGSharp_StyleVar_WindowTitleAlign,         // ImVec2    WindowTitleAlign
+    IGSharp_StyleVar_ChildRounding,            // float     ChildRounding
+    IGSharp_StyleVar_ChildBorderSize,          // float     ChildBorderSize
+    IGSharp_StyleVar_PopupRounding,            // float     PopupRounding
+    IGSharp_StyleVar_PopupBorderSize,          // float     PopupBorderSize
+    IGSharp_StyleVar_FramePadding,             // ImVec2    FramePadding
+    IGSharp_StyleVar_FrameRounding,            // float     FrameRounding
+    IGSharp_StyleVar_FrameBorderSize,          // float     FrameBorderSize
+    IGSharp_StyleVar_ItemSpacing,              // ImVec2    ItemSpacing
+    IGSharp_StyleVar_ItemInnerSpacing,         // ImVec2    ItemInnerSpacing
+    IGSharp_StyleVar_IndentSpacing,            // float     IndentSpacing
+    IGSharp_StyleVar_CellPadding,              // ImVec2    CellPadding
+    IGSharp_StyleVar_ScrollbarSize,            // float     ScrollbarSize
+    IGSharp_StyleVar_ScrollbarRounding,        // float     ScrollbarRounding
+    IGSharp_StyleVar_ScrollbarPadding,         // float     ScrollbarPadding
+    IGSharp_StyleVar_GrabMinSize,              // float     GrabMinSize
+    IGSharp_StyleVar_GrabRounding,             // float     GrabRounding
+    IGSharp_StyleVar_ImageRounding,            // float     ImageRounding
+    IGSharp_StyleVar_ImageBorderSize,          // float     ImageBorderSize
+    IGSharp_StyleVar_TabRounding,              // float     TabRounding
+    IGSharp_StyleVar_TabBorderSize,            // float     TabBorderSize
+    IGSharp_StyleVar_TabMinWidthBase,          // float     TabMinWidthBase
+    IGSharp_StyleVar_TabMinWidthShrink,        // float     TabMinWidthShrink
+    IGSharp_StyleVar_TabBarBorderSize,         // float     TabBarBorderSize
+    IGSharp_StyleVar_TabBarOverlineSize,       // float     TabBarOverlineSize
+    IGSharp_StyleVar_TableAngledHeadersAngle,  // float     TableAngledHeadersAngle
+    IGSharp_StyleVar_TableAngledHeadersTextAlign,// ImVec2  TableAngledHeadersTextAlign
+    IGSharp_StyleVar_TreeLinesSize,            // float     TreeLinesSize
+    IGSharp_StyleVar_TreeLinesRounding,        // float     TreeLinesRounding
+    IGSharp_StyleVar_MenuItemRounding,         // float     MenuItemRounding
+    IGSharp_StyleVar_SelectableRounding,       // float     SelectableRounding
+    IGSharp_StyleVar_DragDropTargetRounding,   // float     DragDropTargetRounding
+    IGSharp_StyleVar_ButtonTextAlign,          // ImVec2    ButtonTextAlign
+    IGSharp_StyleVar_SelectableTextAlign,      // ImVec2    SelectableTextAlign
+    IGSharp_StyleVar_SeparatorSize,            // float     SeparatorSize
+    IGSharp_StyleVar_SeparatorTextBorderSize,  // float     SeparatorTextBorderSize
+    IGSharp_StyleVar_SeparatorTextAlign,       // ImVec2    SeparatorTextAlign
+    IGSharp_StyleVar_SeparatorTextPadding,     // ImVec2    SeparatorTextPadding
+    IGSharp_StyleVar_COUNT
 } IGSharp_StyleVar;
 
 // IGSharp_ButtonFlags
 // Flags for InvisibleButton() [public subset; extended in imgui_internal.h].
-// Passed to functions as plain int. Values validated in imgui_sharp_layout_check.cpp.
+// Passed to functions as plain int32_t. Values validated in imgui_sharp_layout_check.cpp.
 typedef enum {
     IGSharp_ButtonFlags_None             = 0,
     IGSharp_ButtonFlags_MouseButtonLeft  = 1 << 0,  // React on left mouse button (default)
@@ -1318,51 +1347,44 @@ typedef enum {
 // Mirrored from upstream Dear ImGui — validated per-value by static_assert in
 // imgui_sharp_layout_check.cpp. Includes [Internal] mask values.
 typedef enum {
-    IGSharp_ColorEditFlags_None             = 0,
-    IGSharp_ColorEditFlags_NoAlpha          = 1 << 1,   // ColorEdit, ColorPicker, ColorButton: ignore Alpha component (will only read 3 components from the input pointer).
-    IGSharp_ColorEditFlags_NoPicker         = 1 << 2,   // ColorEdit: disable picker when clicking on color square.
-    IGSharp_ColorEditFlags_NoOptions        = 1 << 3,   // ColorEdit: disable toggling options menu when right-clicking on inputs/small preview.
-    IGSharp_ColorEditFlags_NoSmallPreview   = 1 << 4,   // ColorEdit, ColorPicker: disable color square preview next to the inputs. (e.g. to show only the inputs)
-    IGSharp_ColorEditFlags_NoInputs         = 1 << 5,   // ColorEdit, ColorPicker: disable inputs sliders/text widgets (e.g. to show only the small preview color square).
-    IGSharp_ColorEditFlags_NoTooltip        = 1 << 6,   // ColorEdit, ColorPicker, ColorButton: disable tooltip when hovering the preview.
-    IGSharp_ColorEditFlags_NoLabel          = 1 << 7,   // ColorEdit, ColorPicker: disable display of inline text label (the label is still forwarded to the tooltip and picker).
-    IGSharp_ColorEditFlags_NoSidePreview    = 1 << 8,   // ColorPicker: disable bigger color preview on right side of the picker, use small color square preview instead.
-    IGSharp_ColorEditFlags_NoDragDrop       = 1 << 9,   // ColorEdit: disable drag and drop target/source. ColorButton: disable drag and drop source.
-    IGSharp_ColorEditFlags_NoBorder         = 1 << 10,  // ColorButton: disable border (which is enforced by default)
-    IGSharp_ColorEditFlags_NoColorMarkers   = 1 << 11,  // ColorEdit: disable rendering R/G/B/A color marker.
-
-    // Alpha preview
-    IGSharp_ColorEditFlags_AlphaOpaque      = 1 << 12,  // ColorEdit, ColorPicker, ColorButton: disable alpha in the preview.
-    IGSharp_ColorEditFlags_AlphaNoBg        = 1 << 13,  // ColorEdit, ColorPicker, ColorButton: disable rendering a checkerboard background behind transparent color.
-    IGSharp_ColorEditFlags_AlphaPreviewHalf = 1 << 14,  // ColorEdit, ColorPicker, ColorButton: display half opaque / half transparent preview.
-
-    // User Options (right-click on widget to change some of them).
-    IGSharp_ColorEditFlags_AlphaBar         = 1 << 18,  // ColorEdit, ColorPicker: show vertical alpha bar/gradient in picker.
-    IGSharp_ColorEditFlags_HDR              = 1 << 19,  // (WIP) ColorEdit: Currently only disable 0.0f..1.0f limits in RGBA edition.
-    IGSharp_ColorEditFlags_DisplayRGB       = 1 << 20,  // [Display] ColorEdit: override _display_ type among RGB/HSV/Hex.
-    IGSharp_ColorEditFlags_DisplayHSV       = 1 << 21,  // [Display]
-    IGSharp_ColorEditFlags_DisplayHex       = 1 << 22,  // [Display]
-    IGSharp_ColorEditFlags_Uint8            = 1 << 23,  // [DataType] ColorEdit, ColorPicker, ColorButton: _display_ values formatted as 0..255.
-    IGSharp_ColorEditFlags_Float            = 1 << 24,  // [DataType] ColorEdit, ColorPicker, ColorButton: _display_ values formatted as 0.0f..1.0f floats instead of 0..255 integers.
-    IGSharp_ColorEditFlags_PickerHueBar     = 1 << 25,  // [Picker] ColorPicker: bar for Hue, rectangle for Sat/Value.
-    IGSharp_ColorEditFlags_PickerHueWheel   = 1 << 26,  // [Picker] ColorPicker: wheel for Hue, triangle for Sat/Value.
-    IGSharp_ColorEditFlags_InputRGB         = 1 << 27,  // [Input] ColorEdit, ColorPicker: input and output data in RGB format.
-    IGSharp_ColorEditFlags_InputHSV         = 1 << 28,  // [Input] ColorEdit, ColorPicker: input and output data in HSV format.
-
-    // Defaults Options. You can set application defaults using SetColorEditOptions().
-    IGSharp_ColorEditFlags_DefaultOptions_  = IGSharp_ColorEditFlags_Uint8 | IGSharp_ColorEditFlags_DisplayRGB | IGSharp_ColorEditFlags_InputRGB | IGSharp_ColorEditFlags_PickerHueBar,
-
-    // [Internal] Masks
-    IGSharp_ColorEditFlags_AlphaMask_       = IGSharp_ColorEditFlags_NoAlpha | IGSharp_ColorEditFlags_AlphaOpaque | IGSharp_ColorEditFlags_AlphaNoBg | IGSharp_ColorEditFlags_AlphaPreviewHalf,
-    IGSharp_ColorEditFlags_DisplayMask_     = IGSharp_ColorEditFlags_DisplayRGB | IGSharp_ColorEditFlags_DisplayHSV | IGSharp_ColorEditFlags_DisplayHex,
-    IGSharp_ColorEditFlags_DataTypeMask_    = IGSharp_ColorEditFlags_Uint8 | IGSharp_ColorEditFlags_Float,
-    IGSharp_ColorEditFlags_PickerMask_      = IGSharp_ColorEditFlags_PickerHueWheel | IGSharp_ColorEditFlags_PickerHueBar,
-    IGSharp_ColorEditFlags_InputMask_       = IGSharp_ColorEditFlags_InputRGB | IGSharp_ColorEditFlags_InputHSV,
+    IGSharp_ColorEditFlags_None            = 0,
+    IGSharp_ColorEditFlags_NoAlpha         = 1 << 1,   //              // ColorEdit, ColorPicker, ColorButton: ignore Alpha component (will only read 3 components from the input pointer).
+    IGSharp_ColorEditFlags_NoPicker        = 1 << 2,   //              // ColorEdit: disable picker when clicking on color square.
+    IGSharp_ColorEditFlags_NoOptions       = 1 << 3,   //              // ColorEdit: disable toggling options menu when right-clicking on inputs/small preview.
+    IGSharp_ColorEditFlags_NoSmallPreview  = 1 << 4,   //              // ColorEdit, ColorPicker: disable color square preview next to the inputs. (e.g. to show only the inputs)
+    IGSharp_ColorEditFlags_NoInputs        = 1 << 5,   //              // ColorEdit, ColorPicker: disable inputs sliders/text widgets (e.g. to show only the small preview color square).
+    IGSharp_ColorEditFlags_NoTooltip       = 1 << 6,   //              // ColorEdit, ColorPicker, ColorButton: disable tooltip when hovering the preview.
+    IGSharp_ColorEditFlags_NoLabel         = 1 << 7,   //              // ColorEdit, ColorPicker: disable display of inline text label (the label is still forwarded to the tooltip and picker).
+    IGSharp_ColorEditFlags_NoSidePreview   = 1 << 8,   //              // ColorPicker: disable bigger color preview on right side of the picker, use small color square preview instead.
+    IGSharp_ColorEditFlags_NoDragDrop      = 1 << 9,   //              // ColorEdit: disable drag and drop target/source. ColorButton: disable drag and drop source.
+    IGSharp_ColorEditFlags_NoBorder        = 1 << 10,  //              // ColorButton: disable border (which is enforced by default)
+    IGSharp_ColorEditFlags_NoColorMarkers  = 1 << 11,  //              // ColorEdit: disable rendering R/G/B/A color marker. May also be disabled globally by setting style.ColorMarkerSize = 0.
+    IGSharp_ColorEditFlags_AlphaOpaque     = 1 << 12,  //              // ColorEdit, ColorPicker, ColorButton: disable alpha in the preview,. Contrary to _NoAlpha it may still be edited when calling ColorEdit4()/ColorPicker4(). For ColorButton() this does the same as _NoAlpha.
+    IGSharp_ColorEditFlags_AlphaNoBg       = 1 << 13,  //              // ColorEdit, ColorPicker, ColorButton: disable rendering a checkerboard background behind transparent color.
+    IGSharp_ColorEditFlags_AlphaPreviewHalf= 1 << 14,  //              // ColorEdit, ColorPicker, ColorButton: display half opaque / half transparent preview.
+    IGSharp_ColorEditFlags_AlphaBar        = 1 << 18,  //              // ColorEdit, ColorPicker: show vertical alpha bar/gradient in picker.
+    IGSharp_ColorEditFlags_HDR             = 1 << 19,  //              // (WIP) ColorEdit: Currently only disable 0.0f..1.0f limits in RGBA edition (note: you probably want to use IGSharp_ColorEditFlags_Float flag as well).
+    IGSharp_ColorEditFlags_DisplayRGB      = 1 << 20,  // [Display]    // ColorEdit: override _display_ type among RGB/HSV/Hex. ColorPicker: select any combination using one or more of RGB/HSV/Hex.
+    IGSharp_ColorEditFlags_DisplayHSV      = 1 << 21,  // [Display]    // "
+    IGSharp_ColorEditFlags_DisplayHex      = 1 << 22,  // [Display]    // "
+    IGSharp_ColorEditFlags_Uint8           = 1 << 23,  // [DataType]   // ColorEdit, ColorPicker, ColorButton: _display_ values formatted as 0..255.
+    IGSharp_ColorEditFlags_Float           = 1 << 24,  // [DataType]   // ColorEdit, ColorPicker, ColorButton: _display_ values formatted as 0.0f..1.0f floats instead of 0..255 integers. No round-trip of value via integers.
+    IGSharp_ColorEditFlags_PickerHueBar    = 1 << 25,  // [Picker]     // ColorPicker: bar for Hue, rectangle for Sat/Value.
+    IGSharp_ColorEditFlags_PickerHueWheel  = 1 << 26,  // [Picker]     // ColorPicker: wheel for Hue, triangle for Sat/Value.
+    IGSharp_ColorEditFlags_PickerNoRotate  = 1 << 27,  // [Picker]     // ColorPicker: disable rotating Sat/Value triangle. Best set in io.ConfigColorEditFlags once.
+    IGSharp_ColorEditFlags_InputRGB        = 1 << 28,  // [Input]      // ColorEdit, ColorPicker: input and output data in RGB format.
+    IGSharp_ColorEditFlags_InputHSV        = 1 << 29,  // [Input]      // ColorEdit, ColorPicker: input and output data in HSV format.
+    IGSharp_ColorEditFlags_DefaultOptions_ = IGSharp_ColorEditFlags_Uint8 | IGSharp_ColorEditFlags_DisplayRGB | IGSharp_ColorEditFlags_InputRGB | IGSharp_ColorEditFlags_PickerHueBar,
+    IGSharp_ColorEditFlags_AlphaMask_      = IGSharp_ColorEditFlags_NoAlpha | IGSharp_ColorEditFlags_AlphaOpaque | IGSharp_ColorEditFlags_AlphaNoBg | IGSharp_ColorEditFlags_AlphaPreviewHalf,
+    IGSharp_ColorEditFlags_DisplayMask_    = IGSharp_ColorEditFlags_DisplayRGB | IGSharp_ColorEditFlags_DisplayHSV | IGSharp_ColorEditFlags_DisplayHex,
+    IGSharp_ColorEditFlags_DataTypeMask_   = IGSharp_ColorEditFlags_Uint8 | IGSharp_ColorEditFlags_Float,
+    IGSharp_ColorEditFlags_PickerMask_     = IGSharp_ColorEditFlags_PickerHueWheel | IGSharp_ColorEditFlags_PickerHueBar,
+    IGSharp_ColorEditFlags_InputMask_      = IGSharp_ColorEditFlags_InputRGB | IGSharp_ColorEditFlags_InputHSV,
 } IGSharp_ColorEditFlags;
 
 // IGSharp_SliderFlags
 // Flags for DragFloat(), DragInt(), SliderFloat(), SliderInt() etc.
-// Used as 'int' flags in those functions' wrappers. Mirrored from upstream;
+// Used as 'int32_t' flags in those functions' wrappers. Mirrored from upstream;
 // validated per-value by static_assert in imgui_sharp_layout_check.cpp.
 typedef enum {
     IGSharp_SliderFlags_None            = 0,
@@ -1431,7 +1453,7 @@ typedef enum {
 // IGSharp_TableFlags
 // Flags for IGSharp_BeginTable(). Mirrored from ImGuiTableFlags_.
 // Values must match upstream exactly — validated per-value by static_assert
-// in imgui_sharp_layout_check.cpp. Passed to functions as plain int.
+// in imgui_sharp_layout_check.cpp. Passed to functions as plain int32_t.
 typedef enum {
     // Features
     IGSharp_TableFlags_None                       = 0,
@@ -1531,16 +1553,16 @@ typedef enum {
 } IGSharp_TableBgTarget;
 
 // ImGuiTableSortSpecs (opaque; obtain via IGSharp_TableGetSortSpecs())
-IGSHARP_API int                           IGSharp_TableSortSpecs_GetSpecsCount(IGSharp_TableSortSpecs* specs);
-IGSHARP_API IGSharp_TableColumnSortSpecs* IGSharp_TableSortSpecs_GetSpec(IGSharp_TableSortSpecs* specs, int index);
-IGSHARP_API bool                          IGSharp_TableSortSpecs_GetSpecsDirty(IGSharp_TableSortSpecs* specs);
-IGSHARP_API void                          IGSharp_TableSortSpecs_SetSpecsDirty(IGSharp_TableSortSpecs* specs, bool v);
+IGSHARP_API int32_t                           IGSHARP_CALL IGSharp_TableSortSpecs_GetSpecsCount(IGSharp_TableSortSpecs* specs);
+IGSHARP_API IGSharp_TableColumnSortSpecs* IGSHARP_CALL IGSharp_TableSortSpecs_GetSpec(IGSharp_TableSortSpecs* specs, int32_t index);
+IGSHARP_API bool                          IGSHARP_CALL IGSharp_TableSortSpecs_GetSpecsDirty(IGSharp_TableSortSpecs* specs);
+IGSHARP_API void                          IGSHARP_CALL IGSharp_TableSortSpecs_SetSpecsDirty(IGSharp_TableSortSpecs* specs, bool v);
 
 // ImGuiTableColumnSortSpecs (opaque; obtain via IGSharp_TableSortSpecs_GetSpec())
-IGSHARP_API unsigned int IGSharp_TableColumnSortSpecs_GetColumnUserID(IGSharp_TableColumnSortSpecs* spec);
-IGSHARP_API int          IGSharp_TableColumnSortSpecs_GetColumnIndex(IGSharp_TableColumnSortSpecs* spec);
-IGSHARP_API int          IGSharp_TableColumnSortSpecs_GetSortOrder(IGSharp_TableColumnSortSpecs* spec);
-IGSHARP_API int          IGSharp_TableColumnSortSpecs_GetSortDirection(IGSharp_TableColumnSortSpecs* spec);
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_TableColumnSortSpecs_GetColumnUserID(IGSharp_TableColumnSortSpecs* spec);
+IGSHARP_API int32_t          IGSHARP_CALL IGSharp_TableColumnSortSpecs_GetColumnIndex(IGSharp_TableColumnSortSpecs* spec);
+IGSHARP_API int32_t          IGSHARP_CALL IGSharp_TableColumnSortSpecs_GetSortOrder(IGSharp_TableColumnSortSpecs* spec);
+IGSHARP_API int32_t          IGSHARP_CALL IGSharp_TableColumnSortSpecs_GetSortDirection(IGSharp_TableColumnSortSpecs* spec);
 
 //-----------------------------------------------------------------------------
 // [SECTION] Helpers: Debug log, memory allocations macros, ImVector<>
@@ -1558,6 +1580,8 @@ IGSHARP_API int          IGSharp_TableColumnSortSpecs_GetSortDirection(IGSharp_T
 // IGSharp_Style_ScaleAllSizes taking IGSharp_Style* as the first argument.
 //-----------------------------------------------------------------------------
 
+IGSHARP_API void IGSHARP_CALL IGSharp_Style_Init(IGSharp_Style* style);
+
 struct IGSharp_Style {
     // Font scaling
     float        FontSizeBase;
@@ -1572,7 +1596,7 @@ struct IGSharp_Style {
     float        WindowBorderHoverPadding;
     IGSharp_Vec2 WindowMinSize;
     IGSharp_Vec2 WindowTitleAlign;
-    int          WindowMenuButtonPosition;       // ImGuiDir
+    int32_t          WindowMenuButtonPosition;       // ImGuiDir
     float        ChildRounding;
     float        ChildBorderSize;
     float        PopupRounding;
@@ -1604,16 +1628,19 @@ struct IGSharp_Style {
     float        TabBarOverlineSize;
     float        TableAngledHeadersAngle;
     IGSharp_Vec2 TableAngledHeadersTextAlign;
-    int          TreeLinesFlags;                 // ImGuiTreeNodeFlags
+    int32_t          TreeLinesFlags;                 // ImGuiTreeNodeFlags
     float        TreeLinesSize;
     float        TreeLinesRounding;
+    float        MenuItemRounding;
+    float        SelectableRounding;
     float        DragDropTargetRounding;
     float        DragDropTargetBorderSize;
     float        DragDropTargetPadding;
     float        ColorMarkerSize;
-    int          ColorButtonPosition;            // ImGuiDir
+    int32_t          ColorButtonPosition;            // ImGuiDir
     IGSharp_Vec2 ButtonTextAlign;
     IGSharp_Vec2 SelectableTextAlign;
+    float        InputTextCursorSize;
     float        SeparatorSize;
     float        SeparatorTextBorderSize;
     IGSharp_Vec2 SeparatorTextAlign;
@@ -1622,9 +1649,9 @@ struct IGSharp_Style {
     IGSharp_Vec2 DisplaySafeAreaPadding;
     float        MouseCursorScale;
     bool         AntiAliasedLines;
-    bool         AntiAliasedLinesUseTex;
+    bool         AntiAliasedLineEnds;
     bool         AntiAliasedFill;
-    float        CurveTessellationTol;
+    float        CurveTessellationMaxError;
     float        CircleTessellationMaxError;
 
     // Colors
@@ -1634,15 +1661,15 @@ struct IGSharp_Style {
     float        HoverStationaryDelay;
     float        HoverDelayShort;
     float        HoverDelayNormal;
-    int          HoverFlagsForTooltipMouse;      // ImGuiHoveredFlags
-    int          HoverFlagsForTooltipNav;        // ImGuiHoveredFlags
+    int32_t          HoverFlagsForTooltipMouse;      // ImGuiHoveredFlags
+    int32_t          HoverFlagsForTooltipNav;        // ImGuiHoveredFlags
 
     // [Internal] Maintained by Dear ImGui — do not rely on layout staying stable across versions.
     float        _MainScale;
     float        _NextFrameFontSizeBase;
 };
 
-IGSHARP_API void IGSharp_Style_ScaleAllSizes(IGSharp_Style* style, float scale);
+IGSHARP_API void IGSHARP_CALL IGSharp_Style_ScaleAllSizes(IGSharp_Style* style, float scale);
 //-----------------------------------------------------------------------------
 // [SECTION] ImGuiIO
 //-----------------------------------------------------------------------------
@@ -1665,8 +1692,8 @@ typedef struct {
 
 struct IGSharp_IO {
     // Configuration
-    int            ConfigFlags;                 // ImGuiConfigFlags
-    int            BackendFlags;                // ImGuiBackendFlags
+    int32_t            ConfigFlags;                 // ImGuiConfigFlags
+    int32_t            BackendFlags;                // ImGuiBackendFlags
     IGSharp_Vec2   DisplaySize;
     IGSharp_Vec2   DisplayFramebufferScale;
     float          DeltaTime;
@@ -1689,22 +1716,31 @@ struct IGSharp_IO {
     bool           ConfigNavCursorVisibleAuto;
     bool           ConfigNavCursorVisibleAlways;
 
-    // Miscellaneous options
-    bool           MouseDrawCursor;
+    // Widget options
     bool           ConfigMacOSXBehaviors;
     bool           ConfigInputTrickleEventQueue;
     bool           ConfigInputTextCursorBlink;
     bool           ConfigInputTextEnterKeepActive;
+    int32_t            ConfigColorEditFlags;           // ImGuiColorEditFlags
     bool           ConfigDragClickToInputText;
     bool           ConfigWindowsResizeFromEdges;
     bool           ConfigWindowsMoveFromTitleBarOnly;
     bool           ConfigWindowsCopyContentsWithCtrlC;
     bool           ConfigScrollbarScrollByPage;
+
+    // Ini settings
+    bool           ConfigIniSettingsSaveLastUsedDate;
+    int32_t            ConfigIniSettingsAutoDiscardMonths;
+    bool           ConfigDebugIniSettings;
+
+    // Miscellaneous options
+    bool           MouseDrawCursor;
     float          ConfigMemoryCompactTimer;
 
     // Inputs behaviors
     float          MouseDoubleClickTime;
     float          MouseDoubleClickMaxDist;
+    float          MouseSingleClickDelay;
     float          MouseDragThreshold;
     float          KeyRepeatDelay;
     float          KeyRepeatRate;
@@ -1720,7 +1756,7 @@ struct IGSharp_IO {
     bool           ConfigDebugBeginReturnValueOnce;
     bool           ConfigDebugBeginReturnValueLoop;
     bool           ConfigDebugIgnoreFocusLoss;
-    bool           ConfigDebugIniSettings;
+    bool           ConfigDebugDrawListDefaultsToStrokeLegacy;
 
     // Platform identifiers (set by backend)
     const char*    BackendPlatformName;
@@ -1738,10 +1774,10 @@ struct IGSharp_IO {
     bool           NavActive;
     bool           NavVisible;
     float          Framerate;
-    int            MetricsRenderVertices;
-    int            MetricsRenderIndices;
-    int            MetricsRenderWindows;
-    int            MetricsActiveWindows;
+    int32_t            MetricsRenderVertices;
+    int32_t            MetricsRenderIndices;
+    int32_t            MetricsRenderWindows;
+    int32_t            MetricsActiveWindows;
     IGSharp_Vec2   MouseDelta;
 
     // [Internal] Maintained by Dear ImGui — forward compatibility not guaranteed.
@@ -1750,12 +1786,12 @@ struct IGSharp_IO {
     bool             MouseDown[5];
     float            MouseWheel;
     float            MouseWheelH;
-    int              MouseSource;                // ImGuiMouseSource
+    int32_t              MouseSource;                // ImGuiMouseSource
     bool             KeyCtrl;
     bool             KeyShift;
     bool             KeyAlt;
     bool             KeySuper;
-    int              KeyMods;                    // ImGuiKeyChord
+    int32_t              KeyMods;                    // ImGuiKeyChord
     IGSharp_KeyData  KeysData[IGSharp_Key_NamedKey_COUNT];
     bool             WantCaptureMouseUnlessPopupClose;
     IGSharp_Vec2     MousePosPrev;
@@ -1763,8 +1799,8 @@ struct IGSharp_IO {
     double           MouseClickedTime[5];
     bool             MouseClicked[5];
     bool             MouseDoubleClicked[5];
-    unsigned short   MouseClickedCount[5];       // ImU16
-    unsigned short   MouseClickedLastCount[5];   // ImU16
+    uint16_t   MouseClickedCount[5];       // ImU16
+    uint16_t   MouseClickedLastCount[5];   // ImU16
     bool             MouseReleased[5];
     double           MouseReleasedTime[5];
     bool             MouseDownOwned[5];
@@ -1777,139 +1813,143 @@ struct IGSharp_IO {
     float            PenPressure;
     bool             AppFocusLost;
     bool             AppAcceptingEvents;
-    unsigned short   InputQueueSurrogate;        // ImWchar16
+    uint16_t   InputQueueSurrogate;        // ImWchar16
 
     // ImVector<ImWchar> InputQueueCharacters expanded to its three on-disk fields.
-    // ImVector<T> layout is { int Size; int Capacity; T* Data; } — verified by static_assert.
-    int              InputQueueCharacters_Size;
-    int              InputQueueCharacters_Capacity;
-    unsigned short*  InputQueueCharacters_Data;
+    // ImVector<T> layout is { int32_t Size; int32_t Capacity; T* Data; } — verified by static_assert.
+    int32_t              InputQueueCharacters_Size;
+    int32_t              InputQueueCharacters_Capacity;
+    uint16_t*  InputQueueCharacters_Data;
 };
 
 // Wrap ImGuiIO's C++ member functions; pass the IGSharp_IO* you got from IGSharp_GetIO().
-IGSHARP_API void IGSharp_IO_AddKeyEvent(IGSharp_IO* io, int key, bool down);
-IGSHARP_API void IGSharp_IO_AddKeyAnalogEvent(IGSharp_IO* io, int key, bool down, float v);
-IGSHARP_API void IGSharp_IO_AddMousePosEvent(IGSharp_IO* io, float x, float y);
-IGSHARP_API void IGSharp_IO_AddMouseButtonEvent(IGSharp_IO* io, int button, bool down);
-IGSHARP_API void IGSharp_IO_AddMouseWheelEvent(IGSharp_IO* io, float wheel_x, float wheel_y);
-IGSHARP_API void IGSharp_IO_AddMouseSourceEvent(IGSharp_IO* io, int source);
-IGSHARP_API void IGSharp_IO_AddFocusEvent(IGSharp_IO* io, bool focused);
-IGSHARP_API void IGSharp_IO_AddInputCharacter(IGSharp_IO* io, unsigned int c);
-IGSHARP_API void IGSharp_IO_AddInputCharacterUTF16(IGSharp_IO* io, unsigned short c);
-IGSHARP_API void IGSharp_IO_AddInputCharactersUTF8(IGSharp_IO* io, const char* str);
-IGSHARP_API void IGSharp_IO_SetKeyEventNativeData(IGSharp_IO* io, int key, int native_keycode, int native_scancode, int native_legacy_index);
-IGSHARP_API void IGSharp_IO_SetAppAcceptingEvents(IGSharp_IO* io, bool accepting);
-IGSHARP_API void IGSharp_IO_ClearEventsQueue(IGSharp_IO* io);
-IGSHARP_API void IGSharp_IO_ClearInputKeys(IGSharp_IO* io);
-IGSHARP_API void IGSharp_IO_ClearInputMouse(IGSharp_IO* io);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_AddKeyEvent(IGSharp_IO* io, int32_t key, bool down);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_AddKeyAnalogEvent(IGSharp_IO* io, int32_t key, bool down, float v);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_AddMousePosEvent(IGSharp_IO* io, float x, float y);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_AddMouseButtonEvent(IGSharp_IO* io, int32_t button, bool down);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_AddMouseWheelEvent(IGSharp_IO* io, float wheel_x, float wheel_y);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_AddMouseSourceEvent(IGSharp_IO* io, int32_t source);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_AddFocusEvent(IGSharp_IO* io, bool focused);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_AddInputCharacter(IGSharp_IO* io, uint32_t c);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_AddInputCharacterUTF16(IGSharp_IO* io, uint16_t c);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_AddInputCharactersUTF8(IGSharp_IO* io, const char* str);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_SetKeyEventNativeData(IGSharp_IO* io, int32_t key, int32_t native_keycode, int32_t native_scancode, int32_t native_legacy_index);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_SetAppAcceptingEvents(IGSharp_IO* io, bool accepting);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_ClearEventsQueue(IGSharp_IO* io);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_ClearInputKeys(IGSharp_IO* io);
+IGSHARP_API void IGSHARP_CALL IGSharp_IO_ClearInputMouse(IGSharp_IO* io);
 
 //-----------------------------------------------------------------------------
 // [SECTION] Misc data structures (ImGuiInputTextCallbackData, ImGuiSizeCallbackData, ImGuiPayload)
 //-----------------------------------------------------------------------------
 
 // ImGuiInputTextCallbackData: Field Accessors
-IGSHARP_API IGSharp_Context* IGSharp_InputTextCallbackData_GetCtx(IGSharp_InputTextCallbackData* data);    // ImGuiContext* (-> IGSharp_Context*; for IGSharp_SetCurrentContext in multi-context apps)
-IGSHARP_API int              IGSharp_InputTextCallbackData_GetEventFlag(IGSharp_InputTextCallbackData* data);
-IGSHARP_API int              IGSharp_InputTextCallbackData_GetFlags(IGSharp_InputTextCallbackData* data);
-IGSHARP_API void*            IGSharp_InputTextCallbackData_GetUserData(IGSharp_InputTextCallbackData* data);
-IGSHARP_API unsigned int     IGSharp_InputTextCallbackData_GetID(IGSharp_InputTextCallbackData* data);
-IGSHARP_API int              IGSharp_InputTextCallbackData_GetEventKey(IGSharp_InputTextCallbackData* data);
-IGSHARP_API unsigned short   IGSharp_InputTextCallbackData_GetEventChar(IGSharp_InputTextCallbackData* data);
-IGSHARP_API void             IGSharp_InputTextCallbackData_SetEventChar(IGSharp_InputTextCallbackData* data, unsigned short c);
-IGSHARP_API bool             IGSharp_InputTextCallbackData_GetEventActivated(IGSharp_InputTextCallbackData* data);
-IGSHARP_API bool             IGSharp_InputTextCallbackData_GetBufDirty(IGSharp_InputTextCallbackData* data);
-IGSHARP_API void             IGSharp_InputTextCallbackData_SetBufDirty(IGSharp_InputTextCallbackData* data, bool v);
-IGSHARP_API char*            IGSharp_InputTextCallbackData_GetBuf(IGSharp_InputTextCallbackData* data);
-IGSHARP_API int              IGSharp_InputTextCallbackData_GetBufTextLen(IGSharp_InputTextCallbackData* data);
-IGSHARP_API void             IGSharp_InputTextCallbackData_SetBufTextLen(IGSharp_InputTextCallbackData* data, int v);
-IGSHARP_API int              IGSharp_InputTextCallbackData_GetBufSize(IGSharp_InputTextCallbackData* data);
-IGSHARP_API int              IGSharp_InputTextCallbackData_GetCursorPos(IGSharp_InputTextCallbackData* data);
-IGSHARP_API void             IGSharp_InputTextCallbackData_SetCursorPos(IGSharp_InputTextCallbackData* data, int v);
-IGSHARP_API int              IGSharp_InputTextCallbackData_GetSelectionStart(IGSharp_InputTextCallbackData* data);
-IGSHARP_API void             IGSharp_InputTextCallbackData_SetSelectionStart(IGSharp_InputTextCallbackData* data, int v);
-IGSHARP_API int              IGSharp_InputTextCallbackData_GetSelectionEnd(IGSharp_InputTextCallbackData* data);
-IGSHARP_API void             IGSharp_InputTextCallbackData_SetSelectionEnd(IGSharp_InputTextCallbackData* data, int v);
+IGSHARP_API IGSharp_Context* IGSHARP_CALL IGSharp_InputTextCallbackData_GetCtx(IGSharp_InputTextCallbackData* data);    // ImGuiContext* (-> IGSharp_Context*; for IGSharp_SetCurrentContext in multi-context apps)
+IGSHARP_API int32_t              IGSHARP_CALL IGSharp_InputTextCallbackData_GetEventFlag(IGSharp_InputTextCallbackData* data);
+IGSHARP_API int32_t              IGSHARP_CALL IGSharp_InputTextCallbackData_GetFlags(IGSharp_InputTextCallbackData* data);
+IGSHARP_API void*            IGSHARP_CALL IGSharp_InputTextCallbackData_GetUserData(IGSharp_InputTextCallbackData* data);
+IGSHARP_API uint32_t     IGSHARP_CALL IGSharp_InputTextCallbackData_GetID(IGSharp_InputTextCallbackData* data);
+IGSHARP_API int32_t              IGSHARP_CALL IGSharp_InputTextCallbackData_GetEventKey(IGSharp_InputTextCallbackData* data);
+IGSHARP_API uint16_t   IGSHARP_CALL IGSharp_InputTextCallbackData_GetEventChar(IGSharp_InputTextCallbackData* data);
+IGSHARP_API void             IGSHARP_CALL IGSharp_InputTextCallbackData_SetEventChar(IGSharp_InputTextCallbackData* data, uint16_t c);
+IGSHARP_API bool             IGSHARP_CALL IGSharp_InputTextCallbackData_GetEventActivated(IGSharp_InputTextCallbackData* data);
+IGSHARP_API bool             IGSHARP_CALL IGSharp_InputTextCallbackData_GetBufDirty(IGSharp_InputTextCallbackData* data);
+IGSHARP_API void             IGSHARP_CALL IGSharp_InputTextCallbackData_SetBufDirty(IGSharp_InputTextCallbackData* data, bool v);
+IGSHARP_API char*            IGSHARP_CALL IGSharp_InputTextCallbackData_GetBuf(IGSharp_InputTextCallbackData* data);
+IGSHARP_API int32_t              IGSHARP_CALL IGSharp_InputTextCallbackData_GetBufTextLen(IGSharp_InputTextCallbackData* data);
+IGSHARP_API void             IGSHARP_CALL IGSharp_InputTextCallbackData_SetBufTextLen(IGSharp_InputTextCallbackData* data, int32_t v);
+IGSHARP_API int32_t              IGSHARP_CALL IGSharp_InputTextCallbackData_GetBufSize(IGSharp_InputTextCallbackData* data);
+IGSHARP_API int32_t              IGSHARP_CALL IGSharp_InputTextCallbackData_GetCursorPos(IGSharp_InputTextCallbackData* data);
+IGSHARP_API void             IGSHARP_CALL IGSharp_InputTextCallbackData_SetCursorPos(IGSharp_InputTextCallbackData* data, int32_t v);
+IGSHARP_API int32_t              IGSHARP_CALL IGSharp_InputTextCallbackData_GetSelectionStart(IGSharp_InputTextCallbackData* data);
+IGSHARP_API void             IGSHARP_CALL IGSharp_InputTextCallbackData_SetSelectionStart(IGSharp_InputTextCallbackData* data, int32_t v);
+IGSHARP_API int32_t              IGSHARP_CALL IGSharp_InputTextCallbackData_GetSelectionEnd(IGSharp_InputTextCallbackData* data);
+IGSHARP_API void             IGSHARP_CALL IGSharp_InputTextCallbackData_SetSelectionEnd(IGSharp_InputTextCallbackData* data, int32_t v);
 
 // ImGuiInputTextCallbackData: Helper Methods
-IGSHARP_API void IGSharp_InputTextCallbackData_DeleteChars(IGSharp_InputTextCallbackData* data, int pos, int bytes_count);
-IGSHARP_API void IGSharp_InputTextCallbackData_InsertChars(IGSharp_InputTextCallbackData* data, int pos, const char* text, const char* text_end);
-IGSHARP_API void IGSharp_InputTextCallbackData_SelectAll(IGSharp_InputTextCallbackData* data);
-IGSHARP_API void IGSharp_InputTextCallbackData_SetSelection(IGSharp_InputTextCallbackData* data, int s, int e);
-IGSHARP_API void IGSharp_InputTextCallbackData_ClearSelection(IGSharp_InputTextCallbackData* data);
-IGSHARP_API bool IGSharp_InputTextCallbackData_HasSelection(IGSharp_InputTextCallbackData* data);
+IGSHARP_API void IGSHARP_CALL IGSharp_InputTextCallbackData_DeleteChars(IGSharp_InputTextCallbackData* data, int32_t pos, int32_t bytes_count);
+IGSHARP_API void IGSHARP_CALL IGSharp_InputTextCallbackData_InsertChars(IGSharp_InputTextCallbackData* data, int32_t pos, const char* text, size_t text_length);
+IGSHARP_API void IGSHARP_CALL IGSharp_InputTextCallbackData_SelectAll(IGSharp_InputTextCallbackData* data);
+IGSHARP_API void IGSHARP_CALL IGSharp_InputTextCallbackData_SetSelection(IGSharp_InputTextCallbackData* data, int32_t s, int32_t e);
+IGSHARP_API void IGSHARP_CALL IGSharp_InputTextCallbackData_ClearSelection(IGSharp_InputTextCallbackData* data);
+IGSHARP_API bool IGSHARP_CALL IGSharp_InputTextCallbackData_HasSelection(IGSharp_InputTextCallbackData* data);
 
 // ImGuiInputTextCallbackData: Resize Helpers
-IGSHARP_API void IGSharp_InputTextCallbackData_SetBuf(IGSharp_InputTextCallbackData* data, char* buf);
-IGSHARP_API void IGSharp_InputTextCallbackData_SetBufSize(IGSharp_InputTextCallbackData* data, int size);
-IGSHARP_API void IGSharp_InputTextCallbackData_ResizeBuf(IGSharp_InputTextCallbackData* data, char* new_buf, int new_buf_size);
+IGSHARP_API void IGSHARP_CALL IGSharp_InputTextCallbackData_SetBuf(IGSharp_InputTextCallbackData* data, char* buf);
+IGSHARP_API void IGSHARP_CALL IGSharp_InputTextCallbackData_SetBufSize(IGSharp_InputTextCallbackData* data, int32_t size);
+IGSHARP_API void IGSHARP_CALL IGSharp_InputTextCallbackData_ResizeBuf(IGSharp_InputTextCallbackData* data, char* new_buf, int32_t new_buf_size);
 
 // ImGuiSizeCallbackData accessors
 // --- ImGuiSizeCallbackData: Field Accessors ---
 // Delivered as a pointer to the SetNextWindowSizeConstraints() callback (accessed via opaque void*).
-IGSHARP_API void*        IGSharp_SizeCallbackData_GetUserData(IGSharp_SizeCallbackData* data);      // Read-only.
-IGSHARP_API IGSharp_Vec2 IGSharp_SizeCallbackData_GetPos(IGSharp_SizeCallbackData* data);          // Read-only.
-IGSHARP_API IGSharp_Vec2 IGSharp_SizeCallbackData_GetCurrentSize(IGSharp_SizeCallbackData* data);  // Read-only.
-IGSHARP_API IGSharp_Vec2 IGSharp_SizeCallbackData_GetDesiredSize(IGSharp_SizeCallbackData* data);  // Read-write.
-IGSHARP_API void         IGSharp_SizeCallbackData_SetDesiredSize(IGSharp_SizeCallbackData* data, IGSharp_Vec2 v);
+IGSHARP_API void*        IGSHARP_CALL IGSharp_SizeCallbackData_GetUserData(IGSharp_SizeCallbackData* data);      // Read-only.
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_SizeCallbackData_GetPos(IGSharp_SizeCallbackData* data);          // Read-only.
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_SizeCallbackData_GetCurrentSize(IGSharp_SizeCallbackData* data);  // Read-only.
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_SizeCallbackData_GetDesiredSize(IGSharp_SizeCallbackData* data);  // Read-write.
+IGSHARP_API void         IGSHARP_CALL IGSharp_SizeCallbackData_SetDesiredSize(IGSharp_SizeCallbackData* data, IGSharp_Vec2 v);
 
 // ImGuiPayload accessors
-IGSHARP_API void*       IGSharp_Payload_GetData(IGSharp_Payload* payload);
-IGSHARP_API int         IGSharp_Payload_GetDataSize(IGSharp_Payload* payload);
-IGSHARP_API const char* IGSharp_Payload_GetDataType(IGSharp_Payload* payload);
-IGSHARP_API bool        IGSharp_Payload_IsDataType(IGSharp_Payload* payload, const char* type);
-IGSHARP_API bool        IGSharp_Payload_IsPreview(IGSharp_Payload* payload);
-IGSHARP_API bool        IGSharp_Payload_IsDelivery(IGSharp_Payload* payload);
+IGSHARP_API void*       IGSHARP_CALL IGSharp_Payload_GetData(IGSharp_Payload* payload);
+IGSHARP_API int32_t         IGSHARP_CALL IGSharp_Payload_GetDataSize(IGSharp_Payload* payload);
+IGSHARP_API const char* IGSHARP_CALL IGSharp_Payload_GetDataType(IGSharp_Payload* payload);
+IGSHARP_API bool        IGSHARP_CALL IGSharp_Payload_IsDataType(IGSharp_Payload* payload, const char* type);
+IGSHARP_API bool        IGSHARP_CALL IGSharp_Payload_IsPreview(IGSharp_Payload* payload);
+IGSHARP_API bool        IGSHARP_CALL IGSharp_Payload_IsDelivery(IGSharp_Payload* payload);
 
 //-----------------------------------------------------------------------------
 // [SECTION] Helpers (ImGuiOnceUponAFrame, ImGuiTextFilter, ImGuiTextBuffer, ImGuiStorage, ImGuiListClipper, Math Operators, ImColor)
 //-----------------------------------------------------------------------------
 
 // ImGuiOnceUponAFrame
-IGSHARP_API IGSharp_OnceUponAFrame* IGSharp_OnceUponAFrame_New(void);
-IGSHARP_API void                    IGSharp_OnceUponAFrame_Delete(IGSharp_OnceUponAFrame* oaf);
-IGSHARP_API bool                    IGSharp_OnceUponAFrame_Check(IGSharp_OnceUponAFrame* oaf);   // invokes operator bool(): true at most once per frame
-IGSHARP_API int                     IGSharp_OnceUponAFrame_GetRefFrame(IGSharp_OnceUponAFrame* oaf);
+IGSHARP_API IGSharp_OnceUponAFrame* IGSHARP_CALL IGSharp_OnceUponAFrame_Create(void);
+IGSHARP_API void                    IGSHARP_CALL IGSharp_OnceUponAFrame_Destroy(IGSharp_OnceUponAFrame* oaf);
+IGSHARP_API bool                    IGSHARP_CALL IGSharp_OnceUponAFrame_Check(IGSharp_OnceUponAFrame* oaf);   // invokes operator bool(): true at most once per frame
+IGSHARP_API int32_t                     IGSHARP_CALL IGSharp_OnceUponAFrame_GetRefFrame(IGSharp_OnceUponAFrame* oaf);
 
 // ImGuiTextFilter
 // Helpers: ImGuiTextFilter (opaque handle; internals not mirrored)
-IGSHARP_API IGSharp_TextFilter* IGSharp_TextFilter_New(const char* default_filter);
-IGSHARP_API void                IGSharp_TextFilter_Delete(IGSharp_TextFilter* filter);
-IGSHARP_API bool                IGSharp_TextFilter_Draw(IGSharp_TextFilter* filter, const char* label, float width);
-IGSHARP_API bool                IGSharp_TextFilter_PassFilter(IGSharp_TextFilter* filter, const char* text, const char* text_end);
-IGSHARP_API void                IGSharp_TextFilter_Build(IGSharp_TextFilter* filter);
-IGSHARP_API void                IGSharp_TextFilter_Clear(IGSharp_TextFilter* filter);
-IGSHARP_API bool                IGSharp_TextFilter_IsActive(IGSharp_TextFilter* filter);
+IGSHARP_API bool IGSHARP_CALL IGSharp_TextFilter_Draw(IGSharp_TextFilter* filter, const char* label);
+IGSHARP_API IGSharp_TextFilter* IGSHARP_CALL IGSharp_TextFilter_Create(const char* default_filter);
+IGSHARP_API void                IGSHARP_CALL IGSharp_TextFilter_Destroy(IGSharp_TextFilter* filter);
+IGSHARP_API bool IGSHARP_CALL IGSharp_TextFilter_DrawWithHint(IGSharp_TextFilter* filter, const char* label, const char* hint);
+IGSHARP_API bool                IGSHARP_CALL IGSharp_TextFilter_PassFilter(IGSharp_TextFilter* filter, const char* text, size_t text_length);
+IGSHARP_API void                IGSHARP_CALL IGSharp_TextFilter_Build(IGSharp_TextFilter* filter);
+IGSHARP_API int32_t IGSHARP_CALL IGSharp_TextFilter_GetInputBufSize(IGSharp_TextFilter* filter);
+// After editing InputBuf, call Build(). Capacity includes the terminating NUL.
+IGSHARP_API char* IGSHARP_CALL IGSharp_TextFilter_GetInputBuf(IGSharp_TextFilter* filter);
+IGSHARP_API void                IGSHARP_CALL IGSharp_TextFilter_Clear(IGSharp_TextFilter* filter);
+IGSHARP_API bool                IGSHARP_CALL IGSharp_TextFilter_IsActive(IGSharp_TextFilter* filter);
 
 // ImGuiTextBuffer (~string builder over ImVector<char>). Opaque handle.
 // appendf/appendfv are variadic and dropped; C# formats at the call site and uses Append.
-IGSHARP_API IGSharp_TextBuffer* IGSharp_TextBuffer_New(void);
-IGSHARP_API void                IGSharp_TextBuffer_Delete(IGSharp_TextBuffer* buf);
-IGSHARP_API const char*         IGSharp_TextBuffer_CStr(IGSharp_TextBuffer* buf);
-IGSHARP_API int                 IGSharp_TextBuffer_Size(IGSharp_TextBuffer* buf);
-IGSHARP_API bool                IGSharp_TextBuffer_Empty(IGSharp_TextBuffer* buf);
-IGSHARP_API void                IGSharp_TextBuffer_Clear(IGSharp_TextBuffer* buf);
-IGSHARP_API void                IGSharp_TextBuffer_Resize(IGSharp_TextBuffer* buf, int size);
-IGSHARP_API void                IGSharp_TextBuffer_Reserve(IGSharp_TextBuffer* buf, int capacity);
-IGSHARP_API void                IGSharp_TextBuffer_Append(IGSharp_TextBuffer* buf, const char* str, const char* str_end);
+IGSHARP_API IGSharp_TextBuffer* IGSHARP_CALL IGSharp_TextBuffer_Create(void);
+IGSHARP_API void                IGSHARP_CALL IGSharp_TextBuffer_Destroy(IGSharp_TextBuffer* buf);
+IGSHARP_API const char*         IGSHARP_CALL IGSharp_TextBuffer_CStr(IGSharp_TextBuffer* buf);
+IGSHARP_API int32_t                 IGSHARP_CALL IGSharp_TextBuffer_Size(IGSharp_TextBuffer* buf);
+IGSHARP_API bool                IGSHARP_CALL IGSharp_TextBuffer_Empty(IGSharp_TextBuffer* buf);
+IGSHARP_API void                IGSHARP_CALL IGSharp_TextBuffer_Clear(IGSharp_TextBuffer* buf);
+IGSHARP_API void                IGSHARP_CALL IGSharp_TextBuffer_Resize(IGSharp_TextBuffer* buf, int32_t size);
+IGSHARP_API void                IGSHARP_CALL IGSharp_TextBuffer_Reserve(IGSharp_TextBuffer* buf, int32_t capacity);
+IGSHARP_API void                IGSHARP_CALL IGSharp_TextBuffer_Append(IGSharp_TextBuffer* buf, const char* str, size_t str_length);
 
 // ImGuiStorage (opaque handle; sorted key->value container, ref-returning methods)
-IGSHARP_API IGSharp_Storage* IGSharp_Storage_New(void);
-IGSHARP_API void             IGSharp_Storage_Delete(IGSharp_Storage* storage);
-IGSHARP_API void             IGSharp_Storage_Clear(IGSharp_Storage* storage);
-IGSHARP_API int              IGSharp_Storage_GetInt(IGSharp_Storage* storage, unsigned int key, int default_val);
-IGSHARP_API void             IGSharp_Storage_SetInt(IGSharp_Storage* storage, unsigned int key, int val);
-IGSHARP_API bool             IGSharp_Storage_GetBool(IGSharp_Storage* storage, unsigned int key, bool default_val);
-IGSHARP_API void             IGSharp_Storage_SetBool(IGSharp_Storage* storage, unsigned int key, bool val);
-IGSHARP_API float            IGSharp_Storage_GetFloat(IGSharp_Storage* storage, unsigned int key, float default_val);
-IGSHARP_API void             IGSharp_Storage_SetFloat(IGSharp_Storage* storage, unsigned int key, float val);
-IGSHARP_API void*            IGSharp_Storage_GetVoidPtr(IGSharp_Storage* storage, unsigned int key);
-IGSHARP_API void             IGSharp_Storage_SetVoidPtr(IGSharp_Storage* storage, unsigned int key, void* val);
-IGSHARP_API int*             IGSharp_Storage_GetIntRef(IGSharp_Storage* storage, unsigned int key, int default_val);
-IGSHARP_API bool*            IGSharp_Storage_GetBoolRef(IGSharp_Storage* storage, unsigned int key, bool default_val);
-IGSHARP_API float*           IGSharp_Storage_GetFloatRef(IGSharp_Storage* storage, unsigned int key, float default_val);
-IGSHARP_API void**           IGSharp_Storage_GetVoidPtrRef(IGSharp_Storage* storage, unsigned int key, void* default_val);
-IGSHARP_API void             IGSharp_Storage_BuildSortByKey(IGSharp_Storage* storage);
-IGSHARP_API void             IGSharp_Storage_SetAllInt(IGSharp_Storage* storage, int val);
+IGSHARP_API IGSharp_Storage* IGSHARP_CALL IGSharp_Storage_Create(void);
+IGSHARP_API void             IGSHARP_CALL IGSharp_Storage_Destroy(IGSharp_Storage* storage);
+IGSHARP_API void             IGSHARP_CALL IGSharp_Storage_Clear(IGSharp_Storage* storage);
+IGSHARP_API int32_t              IGSHARP_CALL IGSharp_Storage_GetInt(IGSharp_Storage* storage, uint32_t key, int32_t default_val);
+IGSHARP_API void             IGSHARP_CALL IGSharp_Storage_SetInt(IGSharp_Storage* storage, uint32_t key, int32_t val);
+IGSHARP_API bool             IGSHARP_CALL IGSharp_Storage_GetBool(IGSharp_Storage* storage, uint32_t key, bool default_val);
+IGSHARP_API void             IGSHARP_CALL IGSharp_Storage_SetBool(IGSharp_Storage* storage, uint32_t key, bool val);
+IGSHARP_API float            IGSHARP_CALL IGSharp_Storage_GetFloat(IGSharp_Storage* storage, uint32_t key, float default_val);
+IGSHARP_API void             IGSHARP_CALL IGSharp_Storage_SetFloat(IGSharp_Storage* storage, uint32_t key, float val);
+IGSHARP_API void*            IGSHARP_CALL IGSharp_Storage_GetVoidPtr(IGSharp_Storage* storage, uint32_t key);
+IGSHARP_API void             IGSHARP_CALL IGSharp_Storage_SetVoidPtr(IGSharp_Storage* storage, uint32_t key, void* val);
+IGSHARP_API int32_t*             IGSHARP_CALL IGSharp_Storage_GetIntRef(IGSharp_Storage* storage, uint32_t key, int32_t default_val);
+IGSHARP_API bool*            IGSHARP_CALL IGSharp_Storage_GetBoolRef(IGSharp_Storage* storage, uint32_t key, bool default_val);
+IGSHARP_API float*           IGSHARP_CALL IGSharp_Storage_GetFloatRef(IGSharp_Storage* storage, uint32_t key, float default_val);
+IGSHARP_API void**           IGSHARP_CALL IGSharp_Storage_GetVoidPtrRef(IGSharp_Storage* storage, uint32_t key, void* default_val);
+IGSHARP_API void             IGSHARP_CALL IGSharp_Storage_BuildSortByKey(IGSharp_Storage* storage);
+IGSHARP_API void             IGSHARP_CALL IGSharp_Storage_SetAllInt(IGSharp_Storage* storage, int32_t val);
 
 // ImGuiListClipperFlags: flags for IGSharp_ListClipper_Begin / Flags member.
 // Mirrored from upstream; values validated per-value in imgui_sharp_layout_check.cpp.
@@ -1919,17 +1959,17 @@ typedef enum {
 } IGSharp_ListClipperFlags;
 
 // ImGuiListClipper
-IGSHARP_API IGSharp_ListClipper* IGSharp_ListClipper_New(void);
-IGSHARP_API void                 IGSharp_ListClipper_Delete(IGSharp_ListClipper* clipper);
-IGSHARP_API void                 IGSharp_ListClipper_Begin(IGSharp_ListClipper* clipper, int items_count, float items_height);
-IGSHARP_API void                 IGSharp_ListClipper_End(IGSharp_ListClipper* clipper);
-IGSHARP_API bool                 IGSharp_ListClipper_Step(IGSharp_ListClipper* clipper);
-IGSHARP_API void                 IGSharp_ListClipper_IncludeItemsByIndex(IGSharp_ListClipper* clipper, int item_begin, int item_end);
-IGSHARP_API void                 IGSharp_ListClipper_SeekCursorForItem(IGSharp_ListClipper* clipper, int item_index);
-IGSHARP_API int                  IGSharp_ListClipper_GetDisplayStart(IGSharp_ListClipper* clipper);
-IGSHARP_API int                  IGSharp_ListClipper_GetDisplayEnd(IGSharp_ListClipper* clipper);
-IGSHARP_API int                  IGSharp_ListClipper_GetUserIndex(IGSharp_ListClipper* clipper);
-IGSHARP_API void                 IGSharp_ListClipper_SetUserIndex(IGSharp_ListClipper* clipper, int user_index);
+IGSHARP_API IGSharp_ListClipper* IGSHARP_CALL IGSharp_ListClipper_Create(void);
+IGSHARP_API void                 IGSHARP_CALL IGSharp_ListClipper_Destroy(IGSharp_ListClipper* clipper);
+IGSHARP_API void                 IGSHARP_CALL IGSharp_ListClipper_Begin(IGSharp_ListClipper* clipper, int32_t items_count, float items_height);
+IGSHARP_API void                 IGSHARP_CALL IGSharp_ListClipper_End(IGSharp_ListClipper* clipper);
+IGSHARP_API bool                 IGSHARP_CALL IGSharp_ListClipper_Step(IGSharp_ListClipper* clipper);
+IGSHARP_API void                 IGSHARP_CALL IGSharp_ListClipper_IncludeItemsByIndex(IGSharp_ListClipper* clipper, int32_t item_begin, int32_t item_end);
+IGSHARP_API void                 IGSHARP_CALL IGSharp_ListClipper_SeekCursorForItem(IGSharp_ListClipper* clipper, int32_t item_index);
+IGSHARP_API int32_t                  IGSHARP_CALL IGSharp_ListClipper_GetDisplayStart(IGSharp_ListClipper* clipper);
+IGSHARP_API int32_t                  IGSHARP_CALL IGSharp_ListClipper_GetDisplayEnd(IGSharp_ListClipper* clipper);
+IGSHARP_API int32_t                  IGSHARP_CALL IGSharp_ListClipper_GetUserIndex(IGSharp_ListClipper* clipper);
+IGSHARP_API void                 IGSHARP_CALL IGSharp_ListClipper_SetUserIndex(IGSharp_ListClipper* clipper, int32_t user_index);
 
 // Color packing macros (mirror of IM_COL32*). The library is built with Dear ImGui's default
 // RGBA packing (IMGUI_USE_BGRA_PACKED_COLOR not defined); shifts and packed results are pinned
@@ -1939,7 +1979,7 @@ IGSHARP_API void                 IGSharp_ListClipper_SetUserIndex(IGSharp_ListCl
 #define IGSHARP_COL32_B_SHIFT 16
 #define IGSHARP_COL32_A_SHIFT 24
 #define IGSHARP_COL32_A_MASK  0xFF000000
-#define IGSHARP_COL32(R,G,B,A) (((unsigned int)(A)<<IGSHARP_COL32_A_SHIFT) | ((unsigned int)(B)<<IGSHARP_COL32_B_SHIFT) | ((unsigned int)(G)<<IGSHARP_COL32_G_SHIFT) | ((unsigned int)(R)<<IGSHARP_COL32_R_SHIFT))
+#define IGSHARP_COL32(R,G,B,A) (((uint32_t)(A)<<IGSHARP_COL32_A_SHIFT) | ((uint32_t)(B)<<IGSHARP_COL32_B_SHIFT) | ((uint32_t)(G)<<IGSHARP_COL32_G_SHIFT) | ((uint32_t)(R)<<IGSHARP_COL32_R_SHIFT))
 #define IGSHARP_COL32_WHITE       IGSHARP_COL32(255,255,255,255)  // Opaque white = 0xFFFFFFFF
 #define IGSHARP_COL32_BLACK       IGSHARP_COL32(0,0,0,255)        // Opaque black
 #define IGSHARP_COL32_BLACK_TRANS IGSHARP_COL32(0,0,0,0)          // Transparent black = 0x00000000
@@ -1952,7 +1992,7 @@ IGSHARP_API void                 IGSharp_ListClipper_SetUserIndex(IGSharp_ListCl
 //-----------------------------------------------------------------------------
 
 // ImGuiMultiSelectFlags
-// Flags for BeginMultiSelect() -> mirror of enum ImGuiMultiSelectFlags_ (passed as int)
+// Flags for BeginMultiSelect() -> mirror of enum ImGuiMultiSelectFlags_ (passed as int32_t)
 typedef enum {
     IGSharp_MultiSelectFlags_None                  = 0,
     IGSharp_MultiSelectFlags_SingleSelect          = 1 << 0,   // Disable selecting more than one item.
@@ -1977,14 +2017,14 @@ typedef enum {
 } IGSharp_MultiSelectFlags;
 
 // ImGuiMultiSelectIO accessors
-IGSHARP_API int                       IGSharp_MultiSelectIO_GetRequestsCount(IGSharp_MultiSelectIO* io);
-IGSHARP_API IGSharp_SelectionRequest* IGSharp_MultiSelectIO_GetRequest(IGSharp_MultiSelectIO* io, int index);
-IGSHARP_API long long                 IGSharp_MultiSelectIO_GetRangeSrcItem(IGSharp_MultiSelectIO* io);
-IGSHARP_API long long                 IGSharp_MultiSelectIO_GetNavIdItem(IGSharp_MultiSelectIO* io);
-IGSHARP_API bool                      IGSharp_MultiSelectIO_GetNavIdSelected(IGSharp_MultiSelectIO* io);
-IGSHARP_API bool                      IGSharp_MultiSelectIO_GetRangeSrcReset(IGSharp_MultiSelectIO* io);
-IGSHARP_API void                      IGSharp_MultiSelectIO_SetRangeSrcReset(IGSharp_MultiSelectIO* io, bool v);
-IGSHARP_API int                       IGSharp_MultiSelectIO_GetItemsCount(IGSharp_MultiSelectIO* io);
+IGSHARP_API int32_t                       IGSHARP_CALL IGSharp_MultiSelectIO_GetRequestsCount(IGSharp_MultiSelectIO* io);
+IGSHARP_API IGSharp_SelectionRequest* IGSHARP_CALL IGSharp_MultiSelectIO_GetRequest(IGSharp_MultiSelectIO* io, int32_t index);
+IGSHARP_API int64_t                 IGSHARP_CALL IGSharp_MultiSelectIO_GetRangeSrcItem(IGSharp_MultiSelectIO* io);
+IGSHARP_API int64_t                 IGSHARP_CALL IGSharp_MultiSelectIO_GetNavIdItem(IGSharp_MultiSelectIO* io);
+IGSHARP_API bool                      IGSHARP_CALL IGSharp_MultiSelectIO_GetNavIdSelected(IGSharp_MultiSelectIO* io);
+IGSHARP_API bool                      IGSHARP_CALL IGSharp_MultiSelectIO_GetRangeSrcReset(IGSharp_MultiSelectIO* io);
+IGSHARP_API void                      IGSHARP_CALL IGSharp_MultiSelectIO_SetRangeSrcReset(IGSharp_MultiSelectIO* io, bool v);
+IGSHARP_API int32_t                       IGSHARP_CALL IGSharp_MultiSelectIO_GetItemsCount(IGSharp_MultiSelectIO* io);
 
 // ImGuiSelectionRequestType: mirror of ImGuiSelectionRequestType (returned by IGSharp_SelectionRequest_GetType)
 typedef enum {
@@ -1994,42 +2034,43 @@ typedef enum {
 } IGSharp_SelectionRequestType;
 
 // ImGuiSelectionRequest accessors
-IGSHARP_API int       IGSharp_SelectionRequest_GetType(IGSharp_SelectionRequest* request);
-IGSHARP_API bool      IGSharp_SelectionRequest_GetSelected(IGSharp_SelectionRequest* request);
-IGSHARP_API int       IGSharp_SelectionRequest_GetRangeDirection(IGSharp_SelectionRequest* request);
-IGSHARP_API long long IGSharp_SelectionRequest_GetRangeFirstItem(IGSharp_SelectionRequest* request);
-IGSHARP_API long long IGSharp_SelectionRequest_GetRangeLastItem(IGSharp_SelectionRequest* request);
+IGSHARP_API int32_t       IGSHARP_CALL IGSharp_SelectionRequest_GetType(IGSharp_SelectionRequest* request);
+IGSHARP_API bool      IGSHARP_CALL IGSharp_SelectionRequest_GetSelected(IGSharp_SelectionRequest* request);
+IGSHARP_API int32_t       IGSHARP_CALL IGSharp_SelectionRequest_GetRangeDirection(IGSharp_SelectionRequest* request);
+IGSHARP_API int64_t IGSHARP_CALL IGSharp_SelectionRequest_GetRangeFirstItem(IGSharp_SelectionRequest* request);
+IGSHARP_API int64_t IGSHARP_CALL IGSharp_SelectionRequest_GetRangeLastItem(IGSharp_SelectionRequest* request);
 
 // ImGuiSelectionBasicStorage (opaque handle + accessors)
 // NOTE: not mirrored (interleaves ctor/methods, a function-pointer adapter, and internal
-// ImGuiStorage). Swap() is intentionally omitted. The default index->id adapter (id == idx)
+// ImGuiStorage). The default index->id adapter (id == idx)
 // is kept unless replaced via IGSharp_SelectionBasicStorage_SetAdapterIndexToStorageId.
 // Adapter callback: self is an opaque IGSharp_SelectionBasicStorage*; read UserData via IGSharp_SelectionBasicStorage_GetUserData(self).
-typedef unsigned int (*IGSharp_SelectionBasicStorageAdapter)(IGSharp_SelectionBasicStorage* self, int idx);
-IGSHARP_API IGSharp_SelectionBasicStorage* IGSharp_SelectionBasicStorage_Create(void);
-IGSHARP_API void                           IGSharp_SelectionBasicStorage_Destroy(IGSharp_SelectionBasicStorage* storage);
-IGSHARP_API void                           IGSharp_SelectionBasicStorage_ApplyRequests(IGSharp_SelectionBasicStorage* storage, IGSharp_MultiSelectIO* ms_io);
-IGSHARP_API bool                           IGSharp_SelectionBasicStorage_Contains(IGSharp_SelectionBasicStorage* storage, unsigned int id);
-IGSHARP_API void                           IGSharp_SelectionBasicStorage_Clear(IGSharp_SelectionBasicStorage* storage);
-IGSHARP_API void                           IGSharp_SelectionBasicStorage_SetItemSelected(IGSharp_SelectionBasicStorage* storage, unsigned int id, bool selected);
-IGSHARP_API bool                           IGSharp_SelectionBasicStorage_GetNextSelectedItem(IGSharp_SelectionBasicStorage* storage, void** opaque_it, unsigned int* out_id);
-IGSHARP_API unsigned int                   IGSharp_SelectionBasicStorage_GetStorageIdFromIndex(IGSharp_SelectionBasicStorage* storage, int idx);
-IGSHARP_API int                            IGSharp_SelectionBasicStorage_GetSize(IGSharp_SelectionBasicStorage* storage);
-IGSHARP_API bool                           IGSharp_SelectionBasicStorage_GetPreserveOrder(IGSharp_SelectionBasicStorage* storage);
-IGSHARP_API void                           IGSharp_SelectionBasicStorage_SetPreserveOrder(IGSharp_SelectionBasicStorage* storage, bool v);
-IGSHARP_API void*                          IGSharp_SelectionBasicStorage_GetUserData(IGSharp_SelectionBasicStorage* storage);
-IGSHARP_API void                           IGSharp_SelectionBasicStorage_SetUserData(IGSharp_SelectionBasicStorage* storage, void* v);
-IGSHARP_API void                           IGSharp_SelectionBasicStorage_SetAdapterIndexToStorageId(IGSharp_SelectionBasicStorage* storage, IGSharp_SelectionBasicStorageAdapter adapter); // NULL restores the default (id == idx) adapter
+typedef uint32_t (IGSHARP_CALL *IGSharp_SelectionBasicStorageAdapter)(IGSharp_SelectionBasicStorage* self, int32_t idx);
+IGSHARP_API IGSharp_SelectionBasicStorage* IGSHARP_CALL IGSharp_SelectionBasicStorage_Create(void);
+IGSHARP_API void                           IGSHARP_CALL IGSharp_SelectionBasicStorage_Destroy(IGSharp_SelectionBasicStorage* storage);
+IGSHARP_API void                           IGSHARP_CALL IGSharp_SelectionBasicStorage_ApplyRequests(IGSharp_SelectionBasicStorage* storage, IGSharp_MultiSelectIO* ms_io);
+IGSHARP_API bool                           IGSHARP_CALL IGSharp_SelectionBasicStorage_Contains(IGSharp_SelectionBasicStorage* storage, uint32_t id);
+IGSHARP_API void                           IGSHARP_CALL IGSharp_SelectionBasicStorage_Clear(IGSharp_SelectionBasicStorage* storage);
+IGSHARP_API void IGSHARP_CALL IGSharp_SelectionBasicStorage_Swap(IGSharp_SelectionBasicStorage* storage, IGSharp_SelectionBasicStorage* other);
+IGSHARP_API void                           IGSHARP_CALL IGSharp_SelectionBasicStorage_SetItemSelected(IGSharp_SelectionBasicStorage* storage, uint32_t id, bool selected);
+IGSHARP_API bool                           IGSHARP_CALL IGSharp_SelectionBasicStorage_GetNextSelectedItem(IGSharp_SelectionBasicStorage* storage, void** opaque_it, uint32_t* out_id);
+IGSHARP_API uint32_t                   IGSHARP_CALL IGSharp_SelectionBasicStorage_GetStorageIdFromIndex(IGSharp_SelectionBasicStorage* storage, int32_t idx);
+IGSHARP_API int32_t                            IGSHARP_CALL IGSharp_SelectionBasicStorage_GetSize(IGSharp_SelectionBasicStorage* storage);
+IGSHARP_API bool                           IGSHARP_CALL IGSharp_SelectionBasicStorage_GetPreserveOrder(IGSharp_SelectionBasicStorage* storage);
+IGSHARP_API void                           IGSHARP_CALL IGSharp_SelectionBasicStorage_SetPreserveOrder(IGSharp_SelectionBasicStorage* storage, bool v);
+IGSHARP_API void*                          IGSHARP_CALL IGSharp_SelectionBasicStorage_GetUserData(IGSharp_SelectionBasicStorage* storage);
+IGSHARP_API void                           IGSHARP_CALL IGSharp_SelectionBasicStorage_SetUserData(IGSharp_SelectionBasicStorage* storage, void* v);
+IGSHARP_API void                           IGSHARP_CALL IGSharp_SelectionBasicStorage_SetAdapterIndexToStorageId(IGSharp_SelectionBasicStorage* storage, IGSharp_SelectionBasicStorageAdapter adapter); // NULL restores the default (id == idx) adapter
 
 // ImGuiSelectionExternalStorage (opaque; helper to apply selection requests to your own storage)
 // Adapter callback: self is an opaque IGSharp_SelectionExternalStorage*; read UserData via IGSharp_SelectionExternalStorage_GetUserData(self).
-typedef void (*IGSharp_SelectionExternalStorageAdapter)(IGSharp_SelectionExternalStorage* self, int idx, bool selected);
-IGSHARP_API IGSharp_SelectionExternalStorage* IGSharp_SelectionExternalStorage_Create(void);
-IGSHARP_API void                              IGSharp_SelectionExternalStorage_Destroy(IGSharp_SelectionExternalStorage* storage);
-IGSHARP_API void*                             IGSharp_SelectionExternalStorage_GetUserData(IGSharp_SelectionExternalStorage* storage);
-IGSHARP_API void                              IGSharp_SelectionExternalStorage_SetUserData(IGSharp_SelectionExternalStorage* storage, void* user_data);
-IGSHARP_API void                              IGSharp_SelectionExternalStorage_SetAdapterSetItemSelected(IGSharp_SelectionExternalStorage* storage, IGSharp_SelectionExternalStorageAdapter adapter);
-IGSHARP_API void                              IGSharp_SelectionExternalStorage_ApplyRequests(IGSharp_SelectionExternalStorage* storage, IGSharp_MultiSelectIO* ms_io); // ms_io = ImGuiMultiSelectIO*
+typedef void (IGSHARP_CALL *IGSharp_SelectionExternalStorageAdapter)(IGSharp_SelectionExternalStorage* self, int32_t idx, bool selected);
+IGSHARP_API IGSharp_SelectionExternalStorage* IGSHARP_CALL IGSharp_SelectionExternalStorage_Create(void);
+IGSHARP_API void                              IGSHARP_CALL IGSharp_SelectionExternalStorage_Destroy(IGSharp_SelectionExternalStorage* storage);
+IGSHARP_API void*                             IGSHARP_CALL IGSharp_SelectionExternalStorage_GetUserData(IGSharp_SelectionExternalStorage* storage);
+IGSHARP_API void                              IGSHARP_CALL IGSharp_SelectionExternalStorage_SetUserData(IGSharp_SelectionExternalStorage* storage, void* user_data);
+IGSHARP_API void                              IGSHARP_CALL IGSharp_SelectionExternalStorage_SetAdapterSetItemSelected(IGSharp_SelectionExternalStorage* storage, IGSharp_SelectionExternalStorageAdapter adapter);
+IGSHARP_API void                              IGSHARP_CALL IGSharp_SelectionExternalStorage_ApplyRequests(IGSharp_SelectionExternalStorage* storage, IGSharp_MultiSelectIO* ms_io); // ms_io = ImGuiMultiSelectIO*
 
 //-----------------------------------------------------------------------------
 // [SECTION] Drawing API (ImDrawCmd, ImDrawIdx, ImDrawVert, ImDrawChannel, ImDrawListSplitter, ImDrawListFlags, ImDrawList, ImDrawData)
@@ -2037,24 +2078,34 @@ IGSHARP_API void                              IGSharp_SelectionExternalStorage_A
 
 // ImDrawCallback: a draw command can carry a user callback instead of geometry.
 // parent_list is an ImDrawList*, cmd is an ImDrawCmd* (use IGSharp_DrawCmd_* accessors).
-typedef void (*IGSharp_DrawCallback)(IGSharp_DrawList* parent_list, IGSharp_DrawCmd* cmd);
-// Sentinel UserCallback value asking the backend to reset its render state. Compare
-// IGSharp_DrawCmd_GetUserCallback against this before dereferencing it as a function.
-// Mirrors upstream ImDrawCallback_ResetRenderState (== (ImDrawCallback)-8).
-#define IGSHARP_DRAWCALLBACK_RESETRENDERSTATE ((void*)(intptr_t)(-8))
+typedef void (IGSHARP_CALL *IGSharp_DrawCallback)(IGSharp_DrawList* parent_list, IGSharp_DrawCmd* cmd);
+// Use actual backend callback pointers from PlatformIO; no integer sentinels.
 
 // ImDrawIdx is the index type used by ImDrawList index buffers. The wrapper bakes in
-// the default 16-bit width (unsigned short); pinned by a static_assert in imgui_sharp_layout_check.cpp.
+// the default 16-bit width (uint16_t); pinned by a static_assert in imgui_sharp_layout_check.cpp.
+
+typedef struct {
+    IGSharp_Vec4 ClipRect;
+    IGSharp_TextureRef Texture;
+    uint32_t VtxOffset;
+    uint32_t IdxOffset;
+    uint32_t ElemCount;
+    IGSharp_DrawCallback UserCallback;
+    void* UserCallbackData;
+    int32_t UserCallbackDataSize;
+} IGSharp_DrawCmdInfo;
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawCmd_GetInfo(IGSharp_DrawCmd* cmd, IGSharp_DrawCmdInfo* info);
 
 // ImDrawCmd: accessors (not mirrored: contains ImTextureRef and requires the GetTexID() getter)
-IGSHARP_API IGSharp_Vec4         IGSharp_DrawCmd_GetClipRect(IGSharp_DrawCmd* draw_cmd);
-IGSHARP_API unsigned long long   IGSharp_DrawCmd_GetTexID(IGSharp_DrawCmd* draw_cmd);
-IGSHARP_API unsigned int         IGSharp_DrawCmd_GetVtxOffset(IGSharp_DrawCmd* draw_cmd);
-IGSHARP_API unsigned int         IGSharp_DrawCmd_GetIdxOffset(IGSharp_DrawCmd* draw_cmd);
-IGSHARP_API unsigned int         IGSharp_DrawCmd_GetElemCount(IGSharp_DrawCmd* draw_cmd);
-IGSHARP_API IGSharp_DrawCallback IGSharp_DrawCmd_GetUserCallback(IGSharp_DrawCmd* draw_cmd);
-IGSHARP_API void*                IGSharp_DrawCmd_GetUserCallbackData(IGSharp_DrawCmd* draw_cmd);
-IGSHARP_API int                  IGSharp_DrawCmd_GetUserCallbackDataSize(IGSharp_DrawCmd* draw_cmd);
+IGSHARP_API IGSharp_TextureRef IGSHARP_CALL IGSharp_DrawCmd_GetTexRef(IGSharp_DrawCmd* cmd);
+IGSHARP_API IGSharp_Vec4         IGSHARP_CALL IGSharp_DrawCmd_GetClipRect(IGSharp_DrawCmd* draw_cmd);
+IGSHARP_API uint64_t   IGSHARP_CALL IGSharp_DrawCmd_GetTexID(IGSharp_DrawCmd* draw_cmd);
+IGSHARP_API uint32_t         IGSHARP_CALL IGSharp_DrawCmd_GetVtxOffset(IGSharp_DrawCmd* draw_cmd);
+IGSHARP_API uint32_t         IGSHARP_CALL IGSharp_DrawCmd_GetIdxOffset(IGSharp_DrawCmd* draw_cmd);
+IGSHARP_API uint32_t         IGSHARP_CALL IGSharp_DrawCmd_GetElemCount(IGSharp_DrawCmd* draw_cmd);
+IGSHARP_API IGSharp_DrawCallback IGSHARP_CALL IGSharp_DrawCmd_GetUserCallback(IGSharp_DrawCmd* draw_cmd);
+IGSHARP_API void*                IGSHARP_CALL IGSharp_DrawCmd_GetUserCallbackData(IGSharp_DrawCmd* draw_cmd);
+IGSHARP_API int32_t                  IGSHARP_CALL IGSharp_DrawCmd_GetUserCallbackDataSize(IGSharp_DrawCmd* draw_cmd);
 
 // ImDrawVert: layout-compatible mirror of the default ImDrawVert (20 bytes).
 // Only valid when IMGUI_OVERRIDE_DRAWVERT_STRUCT_LAYOUT is NOT defined (the default).
@@ -2062,115 +2113,127 @@ IGSHARP_API int                  IGSharp_DrawCmd_GetUserCallbackDataSize(IGSharp
 typedef struct IGSharp_DrawVert {
     IGSharp_Vec2 pos;
     IGSharp_Vec2 uv;
-    unsigned int col; // ImU32
+    uint32_t col; // ImU32
 } IGSharp_DrawVert;
 
 // ImDrawListSplitter (accessors)
 // ImDrawListSplitter (helper to split a draw list into layers; opaque handle)
-IGSHARP_API IGSharp_DrawListSplitter* IGSharp_DrawListSplitter_Create(void);
-IGSHARP_API void                      IGSharp_DrawListSplitter_Destroy(IGSharp_DrawListSplitter* splitter);
-IGSHARP_API void                      IGSharp_DrawListSplitter_Clear(IGSharp_DrawListSplitter* splitter);
-IGSHARP_API void                      IGSharp_DrawListSplitter_ClearFreeMemory(IGSharp_DrawListSplitter* splitter);
-IGSHARP_API void                      IGSharp_DrawListSplitter_Split(IGSharp_DrawListSplitter* splitter, IGSharp_DrawList* draw_list, int count);
-IGSHARP_API void                      IGSharp_DrawListSplitter_Merge(IGSharp_DrawListSplitter* splitter, IGSharp_DrawList* draw_list);
-IGSHARP_API void                      IGSharp_DrawListSplitter_SetCurrentChannel(IGSharp_DrawListSplitter* splitter, IGSharp_DrawList* draw_list, int channel_idx);
+IGSHARP_API IGSharp_DrawListSplitter* IGSHARP_CALL IGSharp_DrawListSplitter_Create(void);
+IGSHARP_API void                      IGSHARP_CALL IGSharp_DrawListSplitter_Destroy(IGSharp_DrawListSplitter* splitter);
+IGSHARP_API void                      IGSHARP_CALL IGSharp_DrawListSplitter_Clear(IGSharp_DrawListSplitter* splitter);
+IGSHARP_API void                      IGSHARP_CALL IGSharp_DrawListSplitter_ClearFreeMemory(IGSharp_DrawListSplitter* splitter);
+IGSHARP_API void                      IGSHARP_CALL IGSharp_DrawListSplitter_Split(IGSharp_DrawListSplitter* splitter, IGSharp_DrawList* draw_list, int32_t count);
+IGSHARP_API void                      IGSHARP_CALL IGSharp_DrawListSplitter_Merge(IGSharp_DrawListSplitter* splitter, IGSharp_DrawList* draw_list);
+IGSHARP_API void                      IGSHARP_CALL IGSharp_DrawListSplitter_SetCurrentChannel(IGSharp_DrawListSplitter* splitter, IGSharp_DrawList* draw_list, int32_t channel_idx);
 
 // ImDrawFlags_
 // Flags for ImDrawList functions (AddRect, AddRectFilled, PathStroke, PathRect, ...).
 // Mirrored from upstream Dear ImGui ImDrawFlags_ — values must match upstream
 // exactly, validated per-value by static_assert in imgui_sharp_layout_check.cpp.
-// Passed to the DrawList wrapper functions as plain int.
+// Passed to the DrawList wrapper functions as plain int32_t.
 typedef enum {
     IGSharp_DrawFlags_None                    = 0,
-    IGSharp_DrawFlags_Closed                  = 1 << 0,  // PathStroke(), AddPolyline(): specify that shape should be closed (Important: this is always == 1 for legacy reason)
-    IGSharp_DrawFlags_RoundCornersTopLeft     = 1 << 4,  // AddRect(), AddRectFilled(), PathRect(): enable rounding top-left corner only (when rounding > 0.0f, we default to all corners).
-    IGSharp_DrawFlags_RoundCornersTopRight    = 1 << 5,  // AddRect(), AddRectFilled(), PathRect(): enable rounding top-right corner only (when rounding > 0.0f, we default to all corners).
-    IGSharp_DrawFlags_RoundCornersBottomLeft  = 1 << 6,  // AddRect(), AddRectFilled(), PathRect(): enable rounding bottom-left corner only (when rounding > 0.0f, we default to all corners).
-    IGSharp_DrawFlags_RoundCornersBottomRight = 1 << 7,  // AddRect(), AddRectFilled(), PathRect(): enable rounding bottom-right corner only (when rounding > 0.0f, we default to all corners).
-    IGSharp_DrawFlags_RoundCornersNone        = 1 << 8,  // AddRect(), AddRectFilled(), PathRect(): disable rounding on all corners (when rounding > 0.0f). This is NOT zero, NOT an implicit flag!
-    IGSharp_DrawFlags_RoundCornersTop         = IGSharp_DrawFlags_RoundCornersTopLeft | IGSharp_DrawFlags_RoundCornersTopRight,
-    IGSharp_DrawFlags_RoundCornersBottom      = IGSharp_DrawFlags_RoundCornersBottomLeft | IGSharp_DrawFlags_RoundCornersBottomRight,
-    IGSharp_DrawFlags_RoundCornersLeft        = IGSharp_DrawFlags_RoundCornersBottomLeft | IGSharp_DrawFlags_RoundCornersTopLeft,
-    IGSharp_DrawFlags_RoundCornersRight       = IGSharp_DrawFlags_RoundCornersBottomRight | IGSharp_DrawFlags_RoundCornersTopRight,
-    IGSharp_DrawFlags_RoundCornersAll         = IGSharp_DrawFlags_RoundCornersTopLeft | IGSharp_DrawFlags_RoundCornersTopRight | IGSharp_DrawFlags_RoundCornersBottomLeft | IGSharp_DrawFlags_RoundCornersBottomRight,
-    IGSharp_DrawFlags_RoundCornersDefault_    = IGSharp_DrawFlags_RoundCornersAll, // Default to ALL corners if none of the _RoundCornersXX flags are specified.
-    IGSharp_DrawFlags_RoundCornersMask_       = IGSharp_DrawFlags_RoundCornersAll | IGSharp_DrawFlags_RoundCornersNone,
+    IGSharp_DrawFlags_RoundTopLeft            = 1 << 4,   // Round top-left corner only (when 'rounding > 0.0f', we default to all corners).
+    IGSharp_DrawFlags_RoundTopRight           = 1 << 5,   // Round top-right corner only (when 'rounding > 0.0f', we default to all corners).
+    IGSharp_DrawFlags_RoundBottomLeft         = 1 << 6,   // Round bottom-left corner only (when 'rounding > 0.0f', we default to all corners).
+    IGSharp_DrawFlags_RoundBottomRight        = 1 << 7,   // Round bottom-right corner only (when 'rounding > 0.0f', we default to all corners).
+    IGSharp_DrawFlags_RoundNone               = 1 << 8,   // Disable rounding even when 'rounding > 0.0f'. This value is NOT zero, it is NOT an implicit flag!
+    IGSharp_DrawFlags_RoundAll                = IGSharp_DrawFlags_RoundTopLeft | IGSharp_DrawFlags_RoundTopRight | IGSharp_DrawFlags_RoundBottomLeft | IGSharp_DrawFlags_RoundBottomRight, // Default when rounding is enabled.
+    IGSharp_DrawFlags_RoundTop                = IGSharp_DrawFlags_RoundTopLeft | IGSharp_DrawFlags_RoundTopRight,
+    IGSharp_DrawFlags_RoundBottom             = IGSharp_DrawFlags_RoundBottomLeft | IGSharp_DrawFlags_RoundBottomRight,
+    IGSharp_DrawFlags_RoundLeft               = IGSharp_DrawFlags_RoundBottomLeft | IGSharp_DrawFlags_RoundTopLeft,
+    IGSharp_DrawFlags_RoundRight              = IGSharp_DrawFlags_RoundBottomRight | IGSharp_DrawFlags_RoundTopRight,
+    IGSharp_DrawFlags_Closed                  = 1 << 9,   // Close PathStroke/AddPolyline shapes.
+    IGSharp_DrawFlags_JoinMiter               = 1 << 10,  // PathStroke(), AddPolyline(): use miter joins/corners only. This assumes that the input polyline does not have corners sharper than 90 degrees. Slightly faster.
+    IGSharp_DrawFlags_CapSquare               = 1 << 11,  // PathStroke(), AddPolyline(): use square cap line ends.
+    IGSharp_DrawFlags_AAFill                  = 1 << 12,  // Enable anti-aliasing for Filled shapes.
+    IGSharp_DrawFlags_AALines                 = 1 << 13,  // Enable anti-aliasing for Strokes (lines, borders).
+    IGSharp_DrawFlags_AALineEnds              = 1 << 14,  // Enable anti-aliasing for Strokes Ends. Requires AALines to also be enabled. Useful on thick strokes or for precise continuity of multiple lines. A little more costly.
+    IGSharp_DrawFlags_StrokeInside            = 1 << 17,  // Draw stroke inside of the shape outline (default for closed shapes and AddLineH, AddLineV functions)
+    IGSharp_DrawFlags_StrokeCenter            = 2 << 17,  // Draw stroke at the center of the shape outline (default for paths, bezier, and AddLine functions)
+    IGSharp_DrawFlags_StrokeCenterBiased      = 3 << 17,  // Draw stroke at the center of the shape outline, so that half thickness rounded down will be outside, and the rest inside the shape outline. Useful for axis-aligned shapes: AddLineH, AddLineV, AddRect. Does not animate well!
+    IGSharp_DrawFlags_StrokeOutside           = 4 << 17,  // Draw stroke outside of the shape outline
+    IGSharp_DrawFlags_StrokeLegacy            = 7 << 17,  // Use legacy positioning + enable JoinMiter + disable AALineEnds. Must be all bits set.
+    IGSharp_DrawFlags_TextNoPixelSnap         = 1 << 20,  // Disable automatically snapping AddText() calls to pixel boundaries.
+    IGSharp_DrawFlags_UseTexForRoundCorners   = 1 << 21,  // Enable using textures instead of strokes to draw rounded corners/circles where possible (faster). Used by default unless 'ImFontAtlasFlags_NoBakedRoundCorners' is enabled in the font atlas.
+    IGSharp_DrawFlags_UseVtxOffset            = 1 << 22,  // Can emit 'VtxOffset > 0' to allow large meshes with 16-bit ImDrawIdx. Used by default when 'ImGuiBackendFlags_RendererHasVtxOffset' is enabled by the backend.
+    IGSharp_DrawFlags_AllowTexForRoundCorners_= 1 << 23,  // [Internal]
+    IGSharp_DrawFlags_RoundMask_              = IGSharp_DrawFlags_RoundAll | IGSharp_DrawFlags_RoundNone, // [Internal]
+    IGSharp_DrawFlags_AllowInPushScope_       = IGSharp_DrawFlags_AAFill | IGSharp_DrawFlags_AALines | IGSharp_DrawFlags_AALineEnds | IGSharp_DrawFlags_StrokeLegacy | IGSharp_DrawFlags_TextNoPixelSnap | IGSharp_DrawFlags_UseTexForRoundCorners | IGSharp_DrawFlags_UseVtxOffset | IGSharp_DrawFlags_RoundMask_, // [Internal] Values allowed in PushDrawFlag() scope.
+    IGSharp_DrawFlags_AllowInFrameScope_      = IGSharp_DrawFlags_AllowInPushScope_ | IGSharp_DrawFlags_AllowTexForRoundCorners_,
+    IGSharp_DrawFlags_StrokeMask_             = 0x07 << 17,              // [Internal]
+    IGSharp_DrawFlags_InvalidMask_            = ~0x7FFFFFF0,             // [Internal] == 0x8000000F. Reserved to detect misuses.
+    // Compatibility aliases using current flag values.
 } IGSharp_DrawFlags;
 
-// ImDrawListFlags_
-// Flags for ImDrawList instance. Used as ImDrawList::Flags. Passed to functions as plain int.
-typedef enum {
-    IGSharp_DrawListFlags_None                   = 0,
-    IGSharp_DrawListFlags_AntiAliasedLines       = 1 << 0,  // Enable anti-aliased lines/borders
-    IGSharp_DrawListFlags_AntiAliasedLinesUseTex = 1 << 1,  // Enable anti-aliased lines/borders using textures when possible
-    IGSharp_DrawListFlags_AntiAliasedFill        = 1 << 2,  // Enable anti-aliased edge around filled shapes
-    IGSharp_DrawListFlags_AllowVtxOffset         = 1 << 3,  // Can emit 'VtxOffset > 0' to allow large meshes
-} IGSharp_DrawListFlags;
+// Compatibility aliases for the unified IGSharp_DrawFlags (v1.93.0).
+// Flags for ImDrawList instance. Used as ImDrawList::Flags. Passed to functions as plain int32_t.
 
 // ImDrawList: Clipping
-IGSHARP_API void IGSharp_DrawList_PushClipRect(IGSharp_DrawList* draw_list, IGSharp_Vec2 clip_rect_min, IGSharp_Vec2 clip_rect_max, bool intersect_with_current);
-IGSHARP_API void IGSharp_DrawList_PushClipRectFullScreen(IGSharp_DrawList* draw_list);
-IGSHARP_API void IGSharp_DrawList_PopClipRect(IGSharp_DrawList* draw_list);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PushClipRect(IGSharp_DrawList* draw_list, IGSharp_Vec2 clip_rect_min, IGSharp_Vec2 clip_rect_max, bool intersect_with_current);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PushClipRectFullScreen(IGSharp_DrawList* draw_list);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PopClipRect(IGSharp_DrawList* draw_list);
 
-// ImDrawList: Texture state
-IGSHARP_API void IGSharp_DrawList_PushTexture(IGSharp_DrawList* draw_list, unsigned long long tex_id);
-IGSHARP_API void IGSharp_DrawList_PushTextureData(IGSharp_DrawList* draw_list, IGSharp_TextureData* tex_data); // ImTextureData* (preserves deferred resolution; NULL == no texture)
-IGSHARP_API void IGSharp_DrawList_PopTexture(IGSharp_DrawList* draw_list);
+// ImDrawList: Texture and draw-flag state
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PushTexture(IGSharp_DrawList* draw_list, IGSharp_TextureRef texture);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PopTexture(IGSharp_DrawList* draw_list);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PushDrawFlag(IGSharp_DrawList* draw_list, int32_t flags, bool enabled);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PopDrawFlag(IGSharp_DrawList* draw_list);
 
 // ImDrawList: Clip rect query
-IGSHARP_API IGSharp_Vec2 IGSharp_DrawList_GetClipRectMin(IGSharp_DrawList* draw_list);
-IGSHARP_API IGSharp_Vec2 IGSharp_DrawList_GetClipRectMax(IGSharp_DrawList* draw_list);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_DrawList_GetClipRectMin(IGSharp_DrawList* draw_list);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_DrawList_GetClipRectMax(IGSharp_DrawList* draw_list);
 
 // ImDrawList: Primitives
-IGSHARP_API void IGSharp_DrawList_AddLine(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, unsigned int col, float thickness);
-IGSHARP_API void IGSharp_DrawList_AddRect(IGSharp_DrawList* draw_list, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, unsigned int col, float rounding, int flags, float thickness);
-IGSHARP_API void IGSharp_DrawList_AddRectFilled(IGSharp_DrawList* draw_list, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, unsigned int col, float rounding, int flags);
-IGSHARP_API void IGSharp_DrawList_AddRectFilledMultiColor(IGSharp_DrawList* draw_list, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, unsigned int col_ul, unsigned int col_ur, unsigned int col_br, unsigned int col_bl);
-IGSHARP_API void IGSharp_DrawList_AddQuad(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, IGSharp_Vec2 p4, unsigned int col, float thickness);
-IGSHARP_API void IGSharp_DrawList_AddQuadFilled(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, IGSharp_Vec2 p4, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_AddTriangle(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, unsigned int col, float thickness);
-IGSHARP_API void IGSharp_DrawList_AddTriangleFilled(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_AddCircle(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, float radius, unsigned int col, int num_segments, float thickness);
-IGSHARP_API void IGSharp_DrawList_AddCircleFilled(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, float radius, unsigned int col, int num_segments);
-IGSHARP_API void IGSharp_DrawList_AddNgon(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, float radius, unsigned int col, int num_segments, float thickness);
-IGSHARP_API void IGSharp_DrawList_AddNgonFilled(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, float radius, unsigned int col, int num_segments);
-IGSHARP_API void IGSharp_DrawList_AddEllipse(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, IGSharp_Vec2 radius, unsigned int col, float rot, int num_segments, float thickness);
-IGSHARP_API void IGSharp_DrawList_AddEllipseFilled(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, IGSharp_Vec2 radius, unsigned int col, float rot, int num_segments);
-IGSHARP_API void IGSharp_DrawList_AddText(IGSharp_DrawList* draw_list, IGSharp_Vec2 pos, unsigned int col, const char* text_begin, const char* text_end);
-IGSHARP_API void IGSharp_DrawList_AddTextFont(IGSharp_DrawList* draw_list, IGSharp_Font* font, float font_size, IGSharp_Vec2 pos, unsigned int col, const char* text_begin, const char* text_end, float wrap_width, const IGSharp_Vec4* cpu_fine_clip_rect);
-IGSHARP_API void IGSharp_DrawList_AddBezierCubic(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, IGSharp_Vec2 p4, unsigned int col, float thickness, int num_segments);
-IGSHARP_API void IGSharp_DrawList_AddBezierQuadratic(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, unsigned int col, float thickness, int num_segments);
-IGSHARP_API void IGSharp_DrawList_AddPolyline(IGSharp_DrawList* draw_list, const IGSharp_Vec2* points, int num_points, unsigned int col, int flags, float thickness);
-IGSHARP_API void IGSharp_DrawList_AddConvexPolyFilled(IGSharp_DrawList* draw_list, const IGSharp_Vec2* points, int num_points, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_AddConcavePolyFilled(IGSharp_DrawList* draw_list, const IGSharp_Vec2* points, int num_points, unsigned int col);
+// Each operation exposes its complete signature, in upstream parameter order.
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddLine(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, uint32_t col, float thickness, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddLineH(IGSharp_DrawList* draw_list, float min_x, float max_x, float y, uint32_t col, float thickness, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddLineV(IGSharp_DrawList* draw_list, float x, float min_y, float max_y, uint32_t col, float thickness, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddRect(IGSharp_DrawList* draw_list, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, uint32_t col, float rounding, float thickness, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddRectFilled(IGSharp_DrawList* draw_list, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, uint32_t col, float rounding, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddRectFilledMultiColor(IGSharp_DrawList* draw_list, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, uint32_t col_ul, uint32_t col_ur, uint32_t col_br, uint32_t col_bl);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddQuad(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, IGSharp_Vec2 p4, uint32_t col, float thickness, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddQuadFilled(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, IGSharp_Vec2 p4, uint32_t col);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddTriangle(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, uint32_t col, float thickness, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddTriangleFilled(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, uint32_t col);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddCircle(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, float radius, uint32_t col, int32_t num_segments, float thickness, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddCircleFilled(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, float radius, uint32_t col, int32_t num_segments);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddNgon(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, float radius, uint32_t col, int32_t num_segments, float thickness, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddNgonFilled(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, float radius, uint32_t col, int32_t num_segments);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddEllipse(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, IGSharp_Vec2 radius, uint32_t col, float rot, int32_t num_segments, float thickness, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddEllipseFilled(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, IGSharp_Vec2 radius, uint32_t col, float rot, int32_t num_segments);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddText(IGSharp_DrawList* draw_list, IGSharp_Vec2 pos, uint32_t col, const char* text_begin, size_t text_length);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddTextFont(IGSharp_DrawList* draw_list, IGSharp_Font* font, float font_size, IGSharp_Vec2 pos, uint32_t col, const char* text_begin, size_t text_length, float wrap_width, const IGSharp_Vec4* cpu_fine_clip_rect);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddBezierCubic(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, IGSharp_Vec2 p4, uint32_t col, float thickness, int32_t num_segments, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddBezierQuadratic(IGSharp_DrawList* draw_list, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, uint32_t col, float thickness, int32_t num_segments, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddPolyline(IGSharp_DrawList* draw_list, const IGSharp_Vec2* points, int32_t num_points, uint32_t col, float thickness, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddConvexPolyFilled(IGSharp_DrawList* draw_list, const IGSharp_Vec2* points, int32_t num_points, uint32_t col, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddConcavePolyFilled(IGSharp_DrawList* draw_list, const IGSharp_Vec2* points, int32_t num_points, uint32_t col);
 
 // ImDrawList: Images
-IGSHARP_API void IGSharp_DrawList_AddImage(IGSharp_DrawList* draw_list, unsigned long long tex_id, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, IGSharp_Vec2 uv_min, IGSharp_Vec2 uv_max, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_AddImageQuad(IGSharp_DrawList* draw_list, unsigned long long tex_id, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, IGSharp_Vec2 p4, IGSharp_Vec2 uv1, IGSharp_Vec2 uv2, IGSharp_Vec2 uv3, IGSharp_Vec2 uv4, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_AddImageRounded(IGSharp_DrawList* draw_list, unsigned long long tex_id, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, IGSharp_Vec2 uv_min, IGSharp_Vec2 uv_max, unsigned int col, float rounding, int flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddImage(IGSharp_DrawList* draw_list, IGSharp_TextureRef texture, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, IGSharp_Vec2 uv_min, IGSharp_Vec2 uv_max, uint32_t col);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddImageQuad(IGSharp_DrawList* draw_list, IGSharp_TextureRef texture, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, IGSharp_Vec2 p4, IGSharp_Vec2 uv1, IGSharp_Vec2 uv2, IGSharp_Vec2 uv3, IGSharp_Vec2 uv4, uint32_t col);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddImageRounded(IGSharp_DrawList* draw_list, IGSharp_TextureRef texture, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, IGSharp_Vec2 uv_min, IGSharp_Vec2 uv_max, uint32_t col, float rounding, int32_t flags);
 // ImTextureData* variants (preserve deferred ImTextureID resolution for atlas/backend textures; tex_data may be NULL).
-IGSHARP_API void IGSharp_DrawList_AddImageTextureData(IGSharp_DrawList* draw_list, IGSharp_TextureData* tex_data, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, IGSharp_Vec2 uv_min, IGSharp_Vec2 uv_max, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_AddImageQuadTextureData(IGSharp_DrawList* draw_list, IGSharp_TextureData* tex_data, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, IGSharp_Vec2 p4, IGSharp_Vec2 uv1, IGSharp_Vec2 uv2, IGSharp_Vec2 uv3, IGSharp_Vec2 uv4, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_AddImageRoundedTextureData(IGSharp_DrawList* draw_list, IGSharp_TextureData* tex_data, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, IGSharp_Vec2 uv_min, IGSharp_Vec2 uv_max, unsigned int col, float rounding, int flags);
 
 // ImDrawList: Path API
-IGSHARP_API void IGSharp_DrawList_PathClear(IGSharp_DrawList* draw_list);
-IGSHARP_API void IGSharp_DrawList_PathLineTo(IGSharp_DrawList* draw_list, IGSharp_Vec2 pos);
-IGSHARP_API void IGSharp_DrawList_PathLineToMergeDuplicate(IGSharp_DrawList* draw_list, IGSharp_Vec2 pos);
-IGSHARP_API void IGSharp_DrawList_PathFillConvex(IGSharp_DrawList* draw_list, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_PathFillConcave(IGSharp_DrawList* draw_list, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_PathStroke(IGSharp_DrawList* draw_list, unsigned int col, int flags, float thickness);
-IGSHARP_API void IGSharp_DrawList_PathArcTo(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, float radius, float a_min, float a_max, int num_segments);
-IGSHARP_API void IGSharp_DrawList_PathArcToFast(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, float radius, int a_min_of_12, int a_max_of_12);
-IGSHARP_API void IGSharp_DrawList_PathEllipticalArcTo(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, IGSharp_Vec2 radius, float rot, float a_min, float a_max, int num_segments);
-IGSHARP_API void IGSharp_DrawList_PathBezierCubicCurveTo(IGSharp_DrawList* draw_list, IGSharp_Vec2 p2, IGSharp_Vec2 p3, IGSharp_Vec2 p4, int num_segments);
-IGSHARP_API void IGSharp_DrawList_PathBezierQuadraticCurveTo(IGSharp_DrawList* draw_list, IGSharp_Vec2 p2, IGSharp_Vec2 p3, int num_segments);
-IGSHARP_API void IGSharp_DrawList_PathRect(IGSharp_DrawList* draw_list, IGSharp_Vec2 rect_min, IGSharp_Vec2 rect_max, float rounding, int flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathClear(IGSharp_DrawList* draw_list);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathLineTo(IGSharp_DrawList* draw_list, IGSharp_Vec2 pos);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathLineToMergeDuplicate(IGSharp_DrawList* draw_list, IGSharp_Vec2 pos);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathFillConvex(IGSharp_DrawList* draw_list, uint32_t col, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathFillConcave(IGSharp_DrawList* draw_list, uint32_t col);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathStroke(IGSharp_DrawList* draw_list, uint32_t col, float thickness, int32_t flags);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathArcTo(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, float radius, float a_min, float a_max, int32_t num_segments);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathArcToFast(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, float radius, int32_t a_min_of_12, int32_t a_max_of_12);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathEllipticalArcTo(IGSharp_DrawList* draw_list, IGSharp_Vec2 center, IGSharp_Vec2 radius, float rot, float a_min, float a_max, int32_t num_segments);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathBezierCubicCurveTo(IGSharp_DrawList* draw_list, IGSharp_Vec2 p2, IGSharp_Vec2 p3, IGSharp_Vec2 p4, int32_t num_segments);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathBezierQuadraticCurveTo(IGSharp_DrawList* draw_list, IGSharp_Vec2 p2, IGSharp_Vec2 p3, int32_t num_segments);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathRect(IGSharp_DrawList* draw_list, IGSharp_Vec2 rect_min, IGSharp_Vec2 rect_max, float rounding, int32_t flags);
 
 // ImDrawList: Advanced (callbacks, draw commands, cloning)
-IGSHARP_API void              IGSharp_DrawList_AddCallback(IGSharp_DrawList* draw_list, IGSharp_DrawCallback callback, void* userdata, size_t userdata_size);
-IGSHARP_API void              IGSharp_DrawList_AddDrawCmd(IGSharp_DrawList* draw_list);
-IGSHARP_API IGSharp_DrawList* IGSharp_DrawList_CloneOutput(IGSharp_DrawList* draw_list);   // returns a heap ImDrawList*; free with IGSharp_DrawList_Destroy
+IGSHARP_API void              IGSHARP_CALL IGSharp_DrawList_AddCallback(IGSharp_DrawList* draw_list, IGSharp_DrawCallback callback, void* userdata, size_t userdata_size);
+IGSHARP_API void              IGSHARP_CALL IGSharp_DrawList_AddDrawCmd(IGSharp_DrawList* draw_list);
+IGSHARP_API IGSharp_DrawList* IGSHARP_CALL IGSharp_DrawList_CloneOutput(IGSharp_DrawList* draw_list);   // returns a heap ImDrawList*; free with IGSharp_DrawList_Destroy
 // Create/destroy a standalone ImDrawList (e.g. to own a CloneOutput result or build a custom list).
 // For drawing, pass IGSharp_GetDrawListSharedData() after IGSharp_NewFrame().
 // The result is initialized; push a clip rect and texture before adding primitives.
@@ -2178,55 +2241,81 @@ IGSHARP_API IGSharp_DrawList* IGSharp_DrawList_CloneOutput(IGSharp_DrawList* dra
 // storage-only list that must not be used for drawing or ResetForNewFrame.
 // Reset a standalone drawing list after NewFrame() on each subsequent frame,
 // then push its clip rect and texture again. Do not reset window-owned lists or clones.
-IGSHARP_API IGSharp_DrawList* IGSharp_DrawList_Create(IGSharp_DrawListSharedData* shared_data);      // ImDrawListSharedData*
-IGSHARP_API void              IGSharp_DrawList_ResetForNewFrame(IGSharp_DrawList* draw_list);
-IGSHARP_API void              IGSharp_DrawList_Destroy(IGSharp_DrawList* draw_list);
+IGSHARP_API IGSharp_DrawList* IGSHARP_CALL IGSharp_DrawList_Create(IGSharp_DrawListSharedData* shared_data);      // ImDrawListSharedData*
+IGSHARP_API void              IGSHARP_CALL IGSharp_DrawList_ResetForNewFrame(IGSharp_DrawList* draw_list);
+// Create/reset uses the main viewport's framebuffer scale. Override after reset
+// for a custom render target; pixel_density must be positive (e.g. 2 for Retina).
+IGSHARP_API void              IGSHARP_CALL IGSharp_DrawList_SetPixelDensity(IGSharp_DrawList* draw_list, float pixel_density);
+IGSHARP_API void              IGSHARP_CALL IGSharp_DrawList_Destroy(IGSharp_DrawList* draw_list);
 
 // ImDrawList: Channels splitting/merging
-IGSHARP_API void IGSharp_DrawList_ChannelsSplit(IGSharp_DrawList* draw_list, int count);
-IGSHARP_API void IGSharp_DrawList_ChannelsMerge(IGSharp_DrawList* draw_list);
-IGSHARP_API void IGSharp_DrawList_ChannelsSetCurrent(IGSharp_DrawList* draw_list, int n);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_ChannelsSplit(IGSharp_DrawList* draw_list, int32_t count);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_ChannelsMerge(IGSharp_DrawList* draw_list);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_ChannelsSetCurrent(IGSharp_DrawList* draw_list, int32_t n);
 
 // ImDrawList: Advanced - Primitives allocations (for custom mesh generation)
-IGSHARP_API void IGSharp_DrawList_PrimReserve(IGSharp_DrawList* draw_list, int idx_count, int vtx_count);
-IGSHARP_API void IGSharp_DrawList_PrimUnreserve(IGSharp_DrawList* draw_list, int idx_count, int vtx_count);
-IGSHARP_API void IGSharp_DrawList_PrimRect(IGSharp_DrawList* draw_list, IGSharp_Vec2 a, IGSharp_Vec2 b, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_PrimRectUV(IGSharp_DrawList* draw_list, IGSharp_Vec2 a, IGSharp_Vec2 b, IGSharp_Vec2 uv_a, IGSharp_Vec2 uv_b, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_PrimQuadUV(IGSharp_DrawList* draw_list, IGSharp_Vec2 a, IGSharp_Vec2 b, IGSharp_Vec2 c, IGSharp_Vec2 d, IGSharp_Vec2 uv_a, IGSharp_Vec2 uv_b, IGSharp_Vec2 uv_c, IGSharp_Vec2 uv_d, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_PrimWriteVtx(IGSharp_DrawList* draw_list, IGSharp_Vec2 pos, IGSharp_Vec2 uv, unsigned int col);
-IGSHARP_API void IGSharp_DrawList_PrimWriteIdx(IGSharp_DrawList* draw_list, unsigned short idx);
-IGSHARP_API void IGSharp_DrawList_PrimVtx(IGSharp_DrawList* draw_list, IGSharp_Vec2 pos, IGSharp_Vec2 uv, unsigned int col);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PrimReserve(IGSharp_DrawList* draw_list, int32_t idx_count, int32_t vtx_count);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PrimUnreserve(IGSharp_DrawList* draw_list, int32_t idx_count, int32_t vtx_count);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PrimRect(IGSharp_DrawList* draw_list, IGSharp_Vec2 a, IGSharp_Vec2 b, uint32_t col);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PrimRectUV(IGSharp_DrawList* draw_list, IGSharp_Vec2 a, IGSharp_Vec2 b, IGSharp_Vec2 uv_a, IGSharp_Vec2 uv_b, uint32_t col);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PrimQuadUV(IGSharp_DrawList* draw_list, IGSharp_Vec2 a, IGSharp_Vec2 b, IGSharp_Vec2 c, IGSharp_Vec2 d, IGSharp_Vec2 uv_a, IGSharp_Vec2 uv_b, IGSharp_Vec2 uv_c, IGSharp_Vec2 uv_d, uint32_t col);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PrimWriteVtx(IGSharp_DrawList* draw_list, IGSharp_Vec2 pos, IGSharp_Vec2 uv, uint32_t col);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PrimWriteIdx(IGSharp_DrawList* draw_list, uint16_t idx);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PrimVtx(IGSharp_DrawList* draw_list, IGSharp_Vec2 pos, IGSharp_Vec2 uv, uint32_t col);
 
 // ImDrawList: Buffer / flag access (ImDrawList is not mirrored; required for a .NET renderer)
-IGSHARP_API int               IGSharp_DrawList_GetFlags(IGSharp_DrawList* draw_list);                 // ImDrawListFlags
-IGSHARP_API void              IGSharp_DrawList_SetFlags(IGSharp_DrawList* draw_list, int flags);      // ImDrawListFlags
-IGSHARP_API int               IGSharp_DrawList_GetCmdBufferSize(IGSharp_DrawList* draw_list);
-IGSHARP_API IGSharp_DrawCmd*  IGSharp_DrawList_GetCmdBufferData(IGSharp_DrawList* draw_list);         // ImDrawCmd* (base; element stride is opaque — use IGSharp_DrawList_GetCmd to index)
-IGSHARP_API IGSharp_DrawCmd*  IGSharp_DrawList_GetCmd(IGSharp_DrawList* draw_list, int index);        // ImDrawCmd* at index (feed to IGSharp_DrawCmd_* accessors)
-IGSHARP_API int               IGSharp_DrawList_GetIdxBufferSize(IGSharp_DrawList* draw_list);
-IGSHARP_API unsigned short*   IGSharp_DrawList_GetIdxBufferData(IGSharp_DrawList* draw_list);         // ImDrawIdx* (unsigned short)
-IGSHARP_API int               IGSharp_DrawList_GetVtxBufferSize(IGSharp_DrawList* draw_list);
-IGSHARP_API IGSharp_DrawVert* IGSharp_DrawList_GetVtxBufferData(IGSharp_DrawList* draw_list);         // ImDrawVert*
+IGSHARP_API int32_t               IGSHARP_CALL IGSharp_DrawList_GetFlags(IGSharp_DrawList* draw_list);                 // ImDrawFlags
+IGSHARP_API void              IGSHARP_CALL IGSharp_DrawList_SetFlags(IGSharp_DrawList* draw_list, int32_t flags);      // ImDrawFlags
+IGSHARP_API int32_t               IGSHARP_CALL IGSharp_DrawList_GetCmdBufferSize(IGSharp_DrawList* draw_list);
+IGSHARP_API IGSharp_DrawCmd*  IGSHARP_CALL IGSharp_DrawList_GetCmdBufferData(IGSharp_DrawList* draw_list);         // ImDrawCmd* (base; element stride is opaque — use IGSharp_DrawList_GetCmd to index)
+IGSHARP_API IGSharp_DrawCmd*  IGSHARP_CALL IGSharp_DrawList_GetCmd(IGSharp_DrawList* draw_list, int32_t index);        // ImDrawCmd* at index (feed to IGSharp_DrawCmd_* accessors)
+IGSHARP_API int32_t               IGSHARP_CALL IGSharp_DrawList_GetIdxBufferSize(IGSharp_DrawList* draw_list);
+IGSHARP_API uint16_t*   IGSHARP_CALL IGSharp_DrawList_GetIdxBufferData(IGSharp_DrawList* draw_list);         // ImDrawIdx* (uint16_t)
+IGSHARP_API int32_t               IGSHARP_CALL IGSharp_DrawList_GetVtxBufferSize(IGSharp_DrawList* draw_list);
+IGSHARP_API IGSharp_DrawVert* IGSHARP_CALL IGSharp_DrawList_GetVtxBufferData(IGSharp_DrawList* draw_list);         // ImDrawVert*
 
-// ImDrawData (accessors; obtain via IGSharp_GetDrawData())
-IGSHARP_API bool              IGSharp_DrawData_GetValid(IGSharp_DrawData* draw_data);
-IGSHARP_API int               IGSharp_DrawData_GetCmdListsCount(IGSharp_DrawData* draw_data);
-IGSHARP_API int               IGSharp_DrawData_GetTotalIdxCount(IGSharp_DrawData* draw_data);
-IGSHARP_API int               IGSharp_DrawData_GetTotalVtxCount(IGSharp_DrawData* draw_data);
-IGSHARP_API IGSharp_DrawList* IGSharp_DrawData_GetCmdList(IGSharp_DrawData* draw_data, int index); // -> ImDrawList*
-IGSHARP_API IGSharp_Vec2      IGSharp_DrawData_GetDisplayPos(IGSharp_DrawData* draw_data);
-IGSHARP_API IGSharp_Vec2      IGSharp_DrawData_GetDisplaySize(IGSharp_DrawData* draw_data);
-IGSHARP_API IGSharp_Vec2      IGSharp_DrawData_GetFramebufferScale(IGSharp_DrawData* draw_data);
-IGSHARP_API IGSharp_Viewport* IGSharp_DrawData_GetOwnerViewport(IGSharp_DrawData* draw_data); // -> ImGuiViewport*
-// ImDrawData: Textures list (ImVector<ImTextureData*>* — the pointer itself may be NULL)
-IGSHARP_API int                   IGSharp_DrawData_GetTexturesCount(IGSharp_DrawData* draw_data);
-IGSHARP_API IGSharp_TextureData** IGSharp_DrawData_GetTexturesData(IGSharp_DrawData* draw_data);  // -> ImTextureData**
-IGSHARP_API void*                 IGSharp_DrawData_GetTextures(IGSharp_DrawData* draw_data);                 // -> ImVector<ImTextureData*>* (may be NULL)
-IGSHARP_API void                  IGSharp_DrawData_SetTextures(IGSharp_DrawData* draw_data, void* textures); // override or set NULL to manage textures yourself
-IGSHARP_API void                  IGSharp_DrawData_Clear(IGSharp_DrawData* draw_data);
-IGSHARP_API void                  IGSharp_DrawData_AddDrawList(IGSharp_DrawData* draw_data, IGSharp_DrawList* draw_list);
-IGSHARP_API void                  IGSharp_DrawData_DeIndexAllBuffers(IGSharp_DrawData* draw_data);
-IGSHARP_API void                  IGSharp_DrawData_ScaleClipRects(IGSharp_DrawData* draw_data, IGSharp_Vec2 fb_scale);
+IGSHARP_API IGSharp_TextureList* IGSHARP_CALL IGSharp_TextureList_Create(void);
+
+IGSHARP_API void IGSHARP_CALL IGSharp_TextureList_Destroy(IGSharp_TextureList* list);
+
+IGSHARP_API void IGSHARP_CALL IGSharp_TextureList_Clear(IGSharp_TextureList* list);
+
+IGSHARP_API void IGSHARP_CALL IGSharp_TextureList_Add(IGSharp_TextureList* list, IGSharp_TextureData* data);
+
+IGSHARP_API int32_t IGSHARP_CALL IGSharp_TextureList_GetCount(IGSharp_TextureList* list);
+
+IGSHARP_API IGSharp_TextureData* IGSHARP_CALL IGSharp_TextureList_Get(IGSharp_TextureList* list, int32_t index);
+
+// ImDrawData: GetDrawData() is a borrowed frame view. Create()/Destroy() manage
+// independent containers; draw lists, texture lists and viewport pointers remain borrowed.
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawData_SetFrameCount(IGSharp_DrawData* data, int32_t value);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawData_SetValid(IGSharp_DrawData* data, bool value);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawData_SetOwnerViewport(IGSharp_DrawData* data, IGSharp_Viewport* value);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawData_SetFramebufferScale(IGSharp_DrawData* data, IGSharp_Vec2 value);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawData_SetDisplaySize(IGSharp_DrawData* data, IGSharp_Vec2 value);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawData_SetDisplayPos(IGSharp_DrawData* data, IGSharp_Vec2 value);
+IGSHARP_API void IGSHARP_CALL IGSharp_DrawData_Destroy(IGSharp_DrawData* data);
+IGSHARP_API IGSharp_DrawData* IGSHARP_CALL IGSharp_DrawData_Create(void);
+IGSHARP_API bool              IGSHARP_CALL IGSharp_DrawData_GetValid(IGSharp_DrawData* draw_data);
+IGSHARP_API int32_t IGSHARP_CALL IGSharp_DrawData_GetFrameCount(IGSharp_DrawData* draw_data);
+IGSHARP_API int32_t               IGSHARP_CALL IGSharp_DrawData_GetCmdListsCount(IGSharp_DrawData* draw_data);
+IGSHARP_API int32_t               IGSHARP_CALL IGSharp_DrawData_GetTotalIdxCount(IGSharp_DrawData* draw_data);
+IGSHARP_API int32_t               IGSHARP_CALL IGSharp_DrawData_GetTotalVtxCount(IGSharp_DrawData* draw_data);
+IGSHARP_API IGSharp_DrawList* IGSHARP_CALL IGSharp_DrawData_GetCmdList(IGSharp_DrawData* draw_data, int32_t index); // -> ImDrawList*
+IGSHARP_API IGSharp_Vec2      IGSHARP_CALL IGSharp_DrawData_GetDisplayPos(IGSharp_DrawData* draw_data);
+IGSHARP_API IGSharp_Vec2      IGSHARP_CALL IGSharp_DrawData_GetDisplaySize(IGSharp_DrawData* draw_data);
+IGSHARP_API IGSharp_Vec2      IGSHARP_CALL IGSharp_DrawData_GetFramebufferScale(IGSharp_DrawData* draw_data);
+IGSHARP_API IGSharp_Viewport* IGSHARP_CALL IGSharp_DrawData_GetOwnerViewport(IGSharp_DrawData* draw_data); // -> ImGuiViewport*
+// Texture lists contain borrowed texture pointers. A list created by the caller must
+// outlive every DrawData referencing it. Never destroy a list borrowed from GetTextures().
+IGSHARP_API int32_t                   IGSHARP_CALL IGSharp_DrawData_GetTexturesCount(IGSharp_DrawData* draw_data);
+IGSHARP_API IGSharp_TextureData** IGSHARP_CALL IGSharp_DrawData_GetTexturesData(IGSharp_DrawData* draw_data);  // -> ImTextureData**
+IGSHARP_API IGSharp_TextureList*  IGSHARP_CALL IGSharp_DrawData_GetTextures(IGSharp_DrawData* draw_data);                 // borrowed collection (may be NULL)
+IGSHARP_API void                  IGSHARP_CALL IGSharp_DrawData_SetTextures(IGSharp_DrawData* draw_data, IGSharp_TextureList* textures); // override or set NULL to manage textures yourself
+IGSHARP_API void                  IGSHARP_CALL IGSharp_DrawData_Clear(IGSharp_DrawData* draw_data);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_DrawData_AddDrawList(IGSharp_DrawData* draw_data, IGSharp_DrawList* draw_list);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_DrawData_DeIndexAllBuffers(IGSharp_DrawData* draw_data);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_DrawData_ScaleClipRects(IGSharp_DrawData* draw_data, IGSharp_Vec2 fb_scale);
 
 //-----------------------------------------------------------------------------
 // [SECTION] Texture API (ImTextureFormat, ImTextureStatus, ImTextureRect, ImTextureData)
@@ -2252,42 +2341,47 @@ typedef enum {
 
 // ImTextureRect: coordinates of a rectangle within a texture. Pure POD mirror.
 typedef struct {
-    unsigned short x;
-    unsigned short y;
-    unsigned short w;
-    unsigned short h;
+    uint16_t x;
+    uint16_t y;
+    uint16_t w;
+    uint16_t h;
 } IGSharp_TextureRect;
 
 // ImTextureData accessors
 // ImTextureData (accessors; not mirrored — backend-facing struct with behavioral members)
 // tex_data is an opaque ImTextureData* (e.g. from a renderer backend or ImFontAtlas).
-IGSHARP_API int                IGSharp_TextureData_GetUniqueID(IGSharp_TextureData* tex_data);
-IGSHARP_API int                IGSharp_TextureData_GetStatus(IGSharp_TextureData* tex_data);          // ImTextureStatus
-IGSHARP_API void*              IGSharp_TextureData_GetBackendUserData(IGSharp_TextureData* tex_data);
-IGSHARP_API void               IGSharp_TextureData_SetBackendUserData(IGSharp_TextureData* tex_data, void* backend_user_data);
-IGSHARP_API unsigned long long IGSharp_TextureData_GetTexID(IGSharp_TextureData* tex_data);           // ImTextureID
-IGSHARP_API int                IGSharp_TextureData_GetFormat(IGSharp_TextureData* tex_data);          // ImTextureFormat
-IGSHARP_API int                IGSharp_TextureData_GetWidth(IGSharp_TextureData* tex_data);
-IGSHARP_API int                IGSharp_TextureData_GetHeight(IGSharp_TextureData* tex_data);
-IGSHARP_API int                IGSharp_TextureData_GetBytesPerPixel(IGSharp_TextureData* tex_data);
-IGSHARP_API unsigned char*     IGSharp_TextureData_GetPixels(IGSharp_TextureData* tex_data);
-IGSHARP_API void               IGSharp_TextureData_GetUsedRect(IGSharp_TextureData* tex_data, unsigned short* x, unsigned short* y, unsigned short* w, unsigned short* h);
-IGSHARP_API void               IGSharp_TextureData_GetUpdateRect(IGSharp_TextureData* tex_data, unsigned short* x, unsigned short* y, unsigned short* w, unsigned short* h);
+IGSHARP_API IGSharp_TextureRef IGSHARP_CALL IGSharp_TextureData_GetTexRef(IGSharp_TextureData* data);
+IGSHARP_API void IGSHARP_CALL IGSharp_TextureData_SetQueueUserData(IGSharp_TextureData* data, void* user_data);
+IGSHARP_API void* IGSHARP_CALL IGSharp_TextureData_GetQueueUserData(IGSharp_TextureData* data);
+IGSHARP_API void IGSHARP_CALL IGSharp_TextureData_Destroy(IGSharp_TextureData* data);
+IGSHARP_API IGSharp_TextureData* IGSHARP_CALL IGSharp_TextureData_Create(void);
+IGSHARP_API int32_t                IGSHARP_CALL IGSharp_TextureData_GetUniqueID(IGSharp_TextureData* tex_data);
+IGSHARP_API int32_t                IGSHARP_CALL IGSharp_TextureData_GetStatus(IGSharp_TextureData* tex_data);          // ImTextureStatus
+IGSHARP_API void*              IGSHARP_CALL IGSharp_TextureData_GetBackendUserData(IGSharp_TextureData* tex_data);
+IGSHARP_API void               IGSHARP_CALL IGSharp_TextureData_SetBackendUserData(IGSharp_TextureData* tex_data, void* backend_user_data);
+IGSHARP_API uint64_t IGSHARP_CALL IGSharp_TextureData_GetTexID(IGSharp_TextureData* tex_data);           // ImTextureID
+IGSHARP_API int32_t                IGSHARP_CALL IGSharp_TextureData_GetFormat(IGSharp_TextureData* tex_data);          // ImTextureFormat
+IGSHARP_API int32_t                IGSHARP_CALL IGSharp_TextureData_GetWidth(IGSharp_TextureData* tex_data);
+IGSHARP_API int32_t                IGSHARP_CALL IGSharp_TextureData_GetHeight(IGSharp_TextureData* tex_data);
+IGSHARP_API int32_t                IGSHARP_CALL IGSharp_TextureData_GetBytesPerPixel(IGSharp_TextureData* tex_data);
+IGSHARP_API uint8_t*     IGSHARP_CALL IGSharp_TextureData_GetPixels(IGSharp_TextureData* tex_data);
+IGSHARP_API void               IGSHARP_CALL IGSharp_TextureData_GetUsedRect(IGSharp_TextureData* tex_data, uint16_t* x, uint16_t* y, uint16_t* w, uint16_t* h);
+IGSHARP_API void               IGSHARP_CALL IGSharp_TextureData_GetUpdateRect(IGSharp_TextureData* tex_data, uint16_t* x, uint16_t* y, uint16_t* w, uint16_t* h);
 // Individual update rectangles a backend must apply when Status == WantUpdates (the GetUpdateRect above is their bounding box).
-IGSHARP_API int            IGSharp_TextureData_GetUpdatesCount(IGSharp_TextureData* tex_data);
-IGSHARP_API void           IGSharp_TextureData_GetUpdate(IGSharp_TextureData* tex_data, int index, unsigned short* x, unsigned short* y, unsigned short* w, unsigned short* h);
-IGSHARP_API int            IGSharp_TextureData_GetUnusedFrames(IGSharp_TextureData* tex_data);
-IGSHARP_API unsigned short IGSharp_TextureData_GetRefCount(IGSharp_TextureData* tex_data);
-IGSHARP_API bool           IGSharp_TextureData_GetUseColors(IGSharp_TextureData* tex_data);
+IGSHARP_API int32_t            IGSHARP_CALL IGSharp_TextureData_GetUpdatesCount(IGSharp_TextureData* tex_data);
+IGSHARP_API void           IGSHARP_CALL IGSharp_TextureData_GetUpdate(IGSharp_TextureData* tex_data, int32_t index, uint16_t* x, uint16_t* y, uint16_t* w, uint16_t* h);
+IGSHARP_API int32_t            IGSHARP_CALL IGSharp_TextureData_GetUnusedFrames(IGSharp_TextureData* tex_data);
+IGSHARP_API uint16_t IGSHARP_CALL IGSharp_TextureData_GetRefCount(IGSharp_TextureData* tex_data);
+IGSHARP_API bool           IGSHARP_CALL IGSharp_TextureData_GetUseColors(IGSharp_TextureData* tex_data);
 // Methods
-IGSHARP_API void  IGSharp_TextureData_Create(IGSharp_TextureData* tex_data, int format, int w, int h); // format = ImTextureFormat
-IGSHARP_API void  IGSharp_TextureData_DestroyPixels(IGSharp_TextureData* tex_data);
-IGSHARP_API void* IGSharp_TextureData_GetPixelsPtr(IGSharp_TextureData* tex_data);
-IGSHARP_API void* IGSharp_TextureData_GetPixelsAt(IGSharp_TextureData* tex_data, int x, int y);
-IGSHARP_API int   IGSharp_TextureData_GetSizeInBytes(IGSharp_TextureData* tex_data);
-IGSHARP_API int   IGSharp_TextureData_GetPitch(IGSharp_TextureData* tex_data);
-IGSHARP_API void  IGSharp_TextureData_SetTexID(IGSharp_TextureData* tex_data, unsigned long long tex_id); // tex_id = ImTextureID
-IGSHARP_API void  IGSharp_TextureData_SetStatus(IGSharp_TextureData* tex_data, int status);               // status = ImTextureStatus
+IGSHARP_API void  IGSHARP_CALL IGSharp_TextureData_AllocatePixels(IGSharp_TextureData* tex_data, int32_t format, int32_t w, int32_t h); // format = ImTextureFormat
+IGSHARP_API void  IGSHARP_CALL IGSharp_TextureData_DestroyPixels(IGSharp_TextureData* tex_data);
+IGSHARP_API void* IGSHARP_CALL IGSharp_TextureData_GetPixelsPtr(IGSharp_TextureData* tex_data);
+IGSHARP_API void* IGSHARP_CALL IGSharp_TextureData_GetPixelsAt(IGSharp_TextureData* tex_data, int32_t x, int32_t y);
+IGSHARP_API int32_t   IGSHARP_CALL IGSharp_TextureData_GetSizeInBytes(IGSharp_TextureData* tex_data);
+IGSHARP_API int32_t   IGSHARP_CALL IGSharp_TextureData_GetPitch(IGSharp_TextureData* tex_data);
+IGSHARP_API void  IGSHARP_CALL IGSharp_TextureData_SetTexID(IGSharp_TextureData* tex_data, uint64_t tex_id); // tex_id = ImTextureID
+IGSHARP_API void  IGSHARP_CALL IGSharp_TextureData_SetStatus(IGSharp_TextureData* tex_data, int32_t status);               // status = ImTextureStatus
 
 //-----------------------------------------------------------------------------
 // [SECTION] Font API (ImFontConfig, ImFontGlyph, ImFontAtlasFlags, ImFontAtlas, ImFontGlyphRangesBuilder, ImFont)
@@ -2295,103 +2389,106 @@ IGSHARP_API void  IGSharp_TextureData_SetStatus(IGSharp_TextureData* tex_data, i
 
 // ImFontConfig (accessors)
 // ImFontConfig (accessors; not mirrored — interleaves [Internal] members and has a non-trivial ctor)
-IGSHARP_API IGSharp_FontConfig* IGSharp_FontConfig_Create(void);
-IGSHARP_API void                IGSharp_FontConfig_Destroy(IGSharp_FontConfig* cfg);
+IGSHARP_API void IGSHARP_CALL IGSharp_FontConfig_SetFlags(IGSharp_FontConfig* cfg, int32_t flags);
+IGSHARP_API int32_t IGSHARP_CALL IGSharp_FontConfig_GetFlags(IGSharp_FontConfig* cfg);
+IGSHARP_API IGSharp_FontConfig* IGSHARP_CALL IGSharp_FontConfig_Create(void);
+IGSHARP_API void                IGSHARP_CALL IGSharp_FontConfig_Destroy(IGSharp_FontConfig* cfg);
 
-IGSHARP_API const char*           IGSharp_FontConfig_GetName(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetName(IGSharp_FontConfig* cfg, const char* name);
-IGSHARP_API void*                 IGSharp_FontConfig_GetFontData(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetFontData(IGSharp_FontConfig* cfg, void* font_data);
-IGSHARP_API int                   IGSharp_FontConfig_GetFontDataSize(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetFontDataSize(IGSharp_FontConfig* cfg, int font_data_size);
-IGSHARP_API bool                  IGSharp_FontConfig_GetFontDataOwnedByAtlas(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetFontDataOwnedByAtlas(IGSharp_FontConfig* cfg, bool value);
-IGSHARP_API bool                  IGSharp_FontConfig_GetMergeMode(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetMergeMode(IGSharp_FontConfig* cfg, bool value);
-IGSHARP_API bool                  IGSharp_FontConfig_GetPixelSnapH(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetPixelSnapH(IGSharp_FontConfig* cfg, bool value);
-IGSHARP_API int                   IGSharp_FontConfig_GetOversampleH(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetOversampleH(IGSharp_FontConfig* cfg, int value);
-IGSHARP_API int                   IGSharp_FontConfig_GetOversampleV(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetOversampleV(IGSharp_FontConfig* cfg, int value);
-IGSHARP_API unsigned short        IGSharp_FontConfig_GetEllipsisChar(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetEllipsisChar(IGSharp_FontConfig* cfg, unsigned short value);
-IGSHARP_API float                 IGSharp_FontConfig_GetSizePixels(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetSizePixels(IGSharp_FontConfig* cfg, float value);
-IGSHARP_API const unsigned short* IGSharp_FontConfig_GetGlyphRanges(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetGlyphRanges(IGSharp_FontConfig* cfg, const unsigned short* ranges);
-IGSHARP_API const unsigned short* IGSharp_FontConfig_GetGlyphExcludeRanges(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetGlyphExcludeRanges(IGSharp_FontConfig* cfg, const unsigned short* ranges);
-IGSHARP_API IGSharp_Vec2          IGSharp_FontConfig_GetGlyphOffset(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetGlyphOffset(IGSharp_FontConfig* cfg, IGSharp_Vec2 value);
-IGSHARP_API float                 IGSharp_FontConfig_GetGlyphMinAdvanceX(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetGlyphMinAdvanceX(IGSharp_FontConfig* cfg, float value);
-IGSHARP_API float                 IGSharp_FontConfig_GetGlyphMaxAdvanceX(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetGlyphMaxAdvanceX(IGSharp_FontConfig* cfg, float value);
-IGSHARP_API float                 IGSharp_FontConfig_GetGlyphExtraAdvanceX(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetGlyphExtraAdvanceX(IGSharp_FontConfig* cfg, float value);
-IGSHARP_API unsigned int          IGSharp_FontConfig_GetFontNo(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetFontNo(IGSharp_FontConfig* cfg, unsigned int value);
-IGSHARP_API unsigned int          IGSharp_FontConfig_GetFontLoaderFlags(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetFontLoaderFlags(IGSharp_FontConfig* cfg, unsigned int value);
-IGSHARP_API float                 IGSharp_FontConfig_GetRasterizerMultiply(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetRasterizerMultiply(IGSharp_FontConfig* cfg, float value);
-IGSHARP_API float                 IGSharp_FontConfig_GetRasterizerDensity(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetRasterizerDensity(IGSharp_FontConfig* cfg, float value);
-IGSHARP_API float                 IGSharp_FontConfig_GetExtraSizeScale(IGSharp_FontConfig* cfg);
-IGSHARP_API void                  IGSharp_FontConfig_SetExtraSizeScale(IGSharp_FontConfig* cfg, float value);
+IGSHARP_API const char*           IGSHARP_CALL IGSharp_FontConfig_GetName(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetName(IGSharp_FontConfig* cfg, const char* name);
+IGSHARP_API void*                 IGSHARP_CALL IGSharp_FontConfig_GetFontData(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetFontData(IGSharp_FontConfig* cfg, void* font_data);
+IGSHARP_API int32_t                   IGSHARP_CALL IGSharp_FontConfig_GetFontDataSize(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetFontDataSize(IGSharp_FontConfig* cfg, int32_t font_data_size);
+IGSHARP_API bool                  IGSHARP_CALL IGSharp_FontConfig_GetFontDataOwnedByAtlas(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetFontDataOwnedByAtlas(IGSharp_FontConfig* cfg, bool value);
+IGSHARP_API bool                  IGSHARP_CALL IGSharp_FontConfig_GetMergeMode(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetMergeMode(IGSharp_FontConfig* cfg, bool value);
+IGSHARP_API bool                  IGSHARP_CALL IGSharp_FontConfig_GetPixelSnapH(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetPixelSnapH(IGSharp_FontConfig* cfg, bool value);
+IGSHARP_API int32_t                   IGSHARP_CALL IGSharp_FontConfig_GetOversampleH(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetOversampleH(IGSharp_FontConfig* cfg, int32_t value);
+IGSHARP_API int32_t                   IGSHARP_CALL IGSharp_FontConfig_GetOversampleV(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetOversampleV(IGSharp_FontConfig* cfg, int32_t value);
+IGSHARP_API uint16_t        IGSHARP_CALL IGSharp_FontConfig_GetEllipsisChar(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetEllipsisChar(IGSharp_FontConfig* cfg, uint16_t value);
+IGSHARP_API float                 IGSHARP_CALL IGSharp_FontConfig_GetSizePixels(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetSizePixels(IGSharp_FontConfig* cfg, float value);
+IGSHARP_API const uint16_t* IGSHARP_CALL IGSharp_FontConfig_GetGlyphRanges(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetGlyphRanges(IGSharp_FontConfig* cfg, const uint16_t* ranges);
+IGSHARP_API const uint16_t* IGSHARP_CALL IGSharp_FontConfig_GetGlyphExcludeRanges(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetGlyphExcludeRanges(IGSharp_FontConfig* cfg, const uint16_t* ranges);
+IGSHARP_API IGSharp_Vec2          IGSHARP_CALL IGSharp_FontConfig_GetGlyphOffset(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetGlyphOffset(IGSharp_FontConfig* cfg, IGSharp_Vec2 value);
+IGSHARP_API float                 IGSHARP_CALL IGSharp_FontConfig_GetGlyphMinAdvanceX(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetGlyphMinAdvanceX(IGSharp_FontConfig* cfg, float value);
+IGSHARP_API float                 IGSHARP_CALL IGSharp_FontConfig_GetGlyphMaxAdvanceX(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetGlyphMaxAdvanceX(IGSharp_FontConfig* cfg, float value);
+IGSHARP_API float                 IGSHARP_CALL IGSharp_FontConfig_GetGlyphExtraAdvanceX(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetGlyphExtraAdvanceX(IGSharp_FontConfig* cfg, float value);
+IGSHARP_API uint32_t          IGSHARP_CALL IGSharp_FontConfig_GetFontNo(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetFontNo(IGSharp_FontConfig* cfg, uint32_t value);
+IGSHARP_API uint32_t          IGSHARP_CALL IGSharp_FontConfig_GetFontLoaderFlags(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetFontLoaderFlags(IGSharp_FontConfig* cfg, uint32_t value);
+IGSHARP_API float                 IGSHARP_CALL IGSharp_FontConfig_GetRasterizerMultiply(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetRasterizerMultiply(IGSharp_FontConfig* cfg, float value);
+IGSHARP_API float                 IGSHARP_CALL IGSharp_FontConfig_GetRasterizerDensity(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetRasterizerDensity(IGSharp_FontConfig* cfg, float value);
+IGSHARP_API float                 IGSHARP_CALL IGSharp_FontConfig_GetExtraSizeScale(IGSharp_FontConfig* cfg);
+IGSHARP_API void                  IGSHARP_CALL IGSharp_FontConfig_SetExtraSizeScale(IGSharp_FontConfig* cfg, float value);
 
 // ImFontGlyph (accessors)
 // ImFontGlyph (accessors; leading members are bitfields so not mirrored)
-IGSHARP_API bool         IGSharp_FontGlyph_GetColored(IGSharp_FontGlyph* glyph);
-IGSHARP_API bool         IGSharp_FontGlyph_GetVisible(IGSharp_FontGlyph* glyph);
-IGSHARP_API int          IGSharp_FontGlyph_GetSourceIdx(IGSharp_FontGlyph* glyph);
-IGSHARP_API unsigned int IGSharp_FontGlyph_GetCodepoint(IGSharp_FontGlyph* glyph);
-IGSHARP_API float        IGSharp_FontGlyph_GetAdvanceX(IGSharp_FontGlyph* glyph);
-IGSHARP_API float        IGSharp_FontGlyph_GetX0(IGSharp_FontGlyph* glyph);
-IGSHARP_API float        IGSharp_FontGlyph_GetY0(IGSharp_FontGlyph* glyph);
-IGSHARP_API float        IGSharp_FontGlyph_GetX1(IGSharp_FontGlyph* glyph);
-IGSHARP_API float        IGSharp_FontGlyph_GetY1(IGSharp_FontGlyph* glyph);
-IGSHARP_API float        IGSharp_FontGlyph_GetU0(IGSharp_FontGlyph* glyph);
-IGSHARP_API float        IGSharp_FontGlyph_GetV0(IGSharp_FontGlyph* glyph);
-IGSHARP_API float        IGSharp_FontGlyph_GetU1(IGSharp_FontGlyph* glyph);
-IGSHARP_API float        IGSharp_FontGlyph_GetV1(IGSharp_FontGlyph* glyph);
-IGSHARP_API int          IGSharp_FontGlyph_GetPackId(IGSharp_FontGlyph* glyph);   // ImFontAtlasRectId (-1 if none); pass to IGSharp_FontAtlas_GetCustomRect to refresh UVs
+IGSHARP_API bool         IGSHARP_CALL IGSharp_FontGlyph_GetColored(IGSharp_FontGlyph* glyph);
+IGSHARP_API bool         IGSHARP_CALL IGSharp_FontGlyph_GetVisible(IGSharp_FontGlyph* glyph);
+IGSHARP_API int32_t          IGSHARP_CALL IGSharp_FontGlyph_GetSourceIdx(IGSharp_FontGlyph* glyph);
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_FontGlyph_GetCodepoint(IGSharp_FontGlyph* glyph);
+IGSHARP_API float        IGSHARP_CALL IGSharp_FontGlyph_GetAdvanceX(IGSharp_FontGlyph* glyph);
+IGSHARP_API float        IGSHARP_CALL IGSharp_FontGlyph_GetX0(IGSharp_FontGlyph* glyph);
+IGSHARP_API float        IGSHARP_CALL IGSharp_FontGlyph_GetY0(IGSharp_FontGlyph* glyph);
+IGSHARP_API float        IGSHARP_CALL IGSharp_FontGlyph_GetX1(IGSharp_FontGlyph* glyph);
+IGSHARP_API float        IGSHARP_CALL IGSharp_FontGlyph_GetY1(IGSharp_FontGlyph* glyph);
+IGSHARP_API float        IGSHARP_CALL IGSharp_FontGlyph_GetU0(IGSharp_FontGlyph* glyph);
+IGSHARP_API float        IGSHARP_CALL IGSharp_FontGlyph_GetV0(IGSharp_FontGlyph* glyph);
+IGSHARP_API float        IGSHARP_CALL IGSharp_FontGlyph_GetU1(IGSharp_FontGlyph* glyph);
+IGSHARP_API float        IGSHARP_CALL IGSharp_FontGlyph_GetV1(IGSharp_FontGlyph* glyph);
+IGSHARP_API int32_t          IGSHARP_CALL IGSharp_FontGlyph_GetPackId(IGSharp_FontGlyph* glyph);   // ImFontAtlasRectId (-1 if none); pass to IGSharp_FontAtlas_GetCustomRect to refresh UVs
 
 // ImFontGlyphRangesBuilder
-// --- ImFontGlyphRangesBuilder (opaque helper; ImWchar passed as unsigned short) ---
-IGSHARP_API IGSharp_FontGlyphRangesBuilder* IGSharp_FontGlyphRangesBuilder_New(void);
-IGSHARP_API void                            IGSharp_FontGlyphRangesBuilder_Delete(IGSharp_FontGlyphRangesBuilder* builder);
-IGSHARP_API void                            IGSharp_FontGlyphRangesBuilder_Clear(IGSharp_FontGlyphRangesBuilder* builder);
-IGSHARP_API bool                            IGSharp_FontGlyphRangesBuilder_GetBit(IGSharp_FontGlyphRangesBuilder* builder, size_t n);
-IGSHARP_API void                            IGSharp_FontGlyphRangesBuilder_SetBit(IGSharp_FontGlyphRangesBuilder* builder, size_t n);
-IGSHARP_API void                            IGSharp_FontGlyphRangesBuilder_AddChar(IGSharp_FontGlyphRangesBuilder* builder, unsigned short c);
-IGSHARP_API void                            IGSharp_FontGlyphRangesBuilder_AddText(IGSharp_FontGlyphRangesBuilder* builder, const char* text, const char* text_end);
-IGSHARP_API void                            IGSharp_FontGlyphRangesBuilder_AddRanges(IGSharp_FontGlyphRangesBuilder* builder, const unsigned short* ranges);
+// --- ImFontGlyphRangesBuilder (opaque helper; ImWchar passed as uint16_t) ---
+IGSHARP_API IGSharp_FontGlyphRangesBuilder* IGSHARP_CALL IGSharp_FontGlyphRangesBuilder_Create(void);
+IGSHARP_API void                            IGSHARP_CALL IGSharp_FontGlyphRangesBuilder_Destroy(IGSharp_FontGlyphRangesBuilder* builder);
+IGSHARP_API void                            IGSHARP_CALL IGSharp_FontGlyphRangesBuilder_Clear(IGSharp_FontGlyphRangesBuilder* builder);
+IGSHARP_API bool                            IGSHARP_CALL IGSharp_FontGlyphRangesBuilder_GetBit(IGSharp_FontGlyphRangesBuilder* builder, size_t n);
+IGSHARP_API void                            IGSHARP_CALL IGSharp_FontGlyphRangesBuilder_SetBit(IGSharp_FontGlyphRangesBuilder* builder, size_t n);
+IGSHARP_API void                            IGSHARP_CALL IGSharp_FontGlyphRangesBuilder_AddChar(IGSharp_FontGlyphRangesBuilder* builder, uint16_t c);
+IGSHARP_API void                            IGSHARP_CALL IGSharp_FontGlyphRangesBuilder_AddText(IGSharp_FontGlyphRangesBuilder* builder, const char* text, size_t text_length);
+IGSHARP_API void                            IGSHARP_CALL IGSharp_FontGlyphRangesBuilder_AddRanges(IGSharp_FontGlyphRangesBuilder* builder, const uint16_t* ranges);
 // Returns the required entry count, including the trailing 0. Call first with
 // out_ranges=NULL/capacity=0, allocate that many entries, then call again.
 // Copies up to out_ranges_capacity entries. If the return value exceeds capacity,
 // the output is an incomplete prefix: it may lack a terminator or complete pairs
 // and MUST NOT be used as glyph ranges. Retry with the returned capacity.
-IGSHARP_API int IGSharp_FontGlyphRangesBuilder_BuildRanges(IGSharp_FontGlyphRangesBuilder* builder, unsigned short* out_ranges, int out_ranges_capacity);
+IGSHARP_API int32_t IGSHARP_CALL IGSharp_FontGlyphRangesBuilder_BuildRanges(IGSharp_FontGlyphRangesBuilder* builder, uint16_t* out_ranges, int32_t out_ranges_capacity);
 
 // ImFontAtlas custom rectangles
 // ImFontAtlasRect: layout-compatible mirror of upstream ImFontAtlasRect.
 // Output of GetCustomRect()/AddCustomRect(). Do not cache (only valid for current texture).
-// Note: ImFontAtlasRectId is just a typedef for int; pass/return it as plain int.
+// Note: ImFontAtlasRectId is just a typedef for int32_t; pass/return it as plain int32_t.
 typedef struct IGSharp_FontAtlasRect {
-    unsigned short x, y;        // Position (in current texture)
-    unsigned short w, h;        // Size
+    uint16_t x, y;        // Position (in current texture)
+    uint16_t w, h;        // Size
     IGSharp_Vec2   uv0, uv1;    // UV coordinates (in current texture)
 } IGSharp_FontAtlasRect;
 
 // ImFontAtlasFlags_
-// Flags for ImFontAtlas build (passed to functions as plain int).
+// Flags for ImFontAtlas build (passed to functions as plain int32_t).
 typedef enum {
     IGSharp_FontAtlasFlags_None               = 0,
     IGSharp_FontAtlasFlags_NoPowerOfTwoHeight = 1 << 0,   // Don't round the height to next power of two
     IGSharp_FontAtlasFlags_NoMouseCursors     = 1 << 1,   // Don't build software mouse cursors into the atlas (save a little texture memory)
-    IGSharp_FontAtlasFlags_NoBakedLines       = 1 << 2,   // Don't build thick line textures into the atlas (save a little texture memory, allow support for point/nearest filtering)
+    IGSharp_FontAtlasFlags_NoBakedLines       = 1 << 2,   // Don't build anti-aliased line textures into the atlas (save a little texture memory). SINCE 1.93.0 THIS PREVENTS ANTI-ALIASED LINES FROM WORKING AND WILL DISABLE THEM.
+    IGSharp_FontAtlasFlags_NoBakedRoundCorners= 1 << 3,   // Don't build round corners into the atlas.
 } IGSharp_FontAtlasFlags;
 
 // ImFontAtlas
@@ -2399,88 +2496,91 @@ typedef enum {
 // the IGSharp_IO.Fonts field). Create one here only to share it across contexts by passing it to
 // IGSharp_CreateContext(); you then own it and must call IGSharp_FontAtlas_Destroy after the
 // sharing contexts are destroyed.
-IGSHARP_API IGSharp_FontAtlas* IGSharp_FontAtlas_Create(void);
-IGSHARP_API void               IGSharp_FontAtlas_Destroy(IGSharp_FontAtlas* atlas);
-// font_cfg (const ImFontConfig*, may be NULL) and glyph_ranges (const ImWchar*/unsigned short*, may be
+IGSHARP_API IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFontFromMemoryTTFTransfer(IGSharp_FontAtlas* atlas, void* font_data, int32_t font_data_size, float size_pixels, const IGSharp_FontConfig* font_cfg, const uint16_t* glyph_ranges);
+IGSHARP_API IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFontFromMemoryTTFBorrow(IGSharp_FontAtlas* atlas, const void* font_data, int32_t font_data_size, float size_pixels, const IGSharp_FontConfig* font_cfg, const uint16_t* glyph_ranges);
+IGSHARP_API IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFontFromMemoryTTFCopy(IGSharp_FontAtlas* atlas, const void* font_data, int32_t font_data_size, float size_pixels, const IGSharp_FontConfig* font_cfg, const uint16_t* glyph_ranges);
+IGSHARP_API IGSharp_TextureRef IGSHARP_CALL IGSharp_FontAtlas_GetTexRef(IGSharp_FontAtlas* atlas);
+IGSHARP_API IGSharp_FontAtlas* IGSHARP_CALL IGSharp_FontAtlas_Create(void);
+IGSHARP_API void               IGSHARP_CALL IGSharp_FontAtlas_Destroy(IGSharp_FontAtlas* atlas);
+// font_cfg (const ImFontConfig*, may be NULL) and glyph_ranges (const ImWchar*/uint16_t*, may be
 // NULL) mirror the upstream optional parameters: pass them to merge fonts, set oversampling, restrict
 // glyph ranges, etc. Build a config with IGSharp_FontConfig_Create()/IGSharp_FontConfig_Set*().
-IGSHARP_API IGSharp_Font* IGSharp_FontAtlas_AddFont(IGSharp_FontAtlas* atlas, const IGSharp_FontConfig* font_cfg); // font_cfg: const ImFontConfig*
-IGSHARP_API IGSharp_Font* IGSharp_FontAtlas_AddFontDefault(IGSharp_FontAtlas* atlas, const IGSharp_FontConfig* font_cfg);
-IGSHARP_API IGSharp_Font* IGSharp_FontAtlas_AddFontDefaultVector(IGSharp_FontAtlas* atlas, const IGSharp_FontConfig* font_cfg);
-IGSHARP_API IGSharp_Font* IGSharp_FontAtlas_AddFontDefaultBitmap(IGSharp_FontAtlas* atlas, const IGSharp_FontConfig* font_cfg);
-IGSHARP_API IGSharp_Font* IGSharp_FontAtlas_AddFontFromFileTTF(IGSharp_FontAtlas* atlas, const char* filename, float size_pixels, const IGSharp_FontConfig* font_cfg, const unsigned short* glyph_ranges);
-IGSHARP_API IGSharp_Font* IGSharp_FontAtlas_AddFontFromMemoryTTF(IGSharp_FontAtlas* atlas, void* font_data, int font_data_size, float size_pixels, const IGSharp_FontConfig* font_cfg, const unsigned short* glyph_ranges); // NOTE: deviates from upstream default — when font_cfg is NULL the atlas does NOT take ownership of font_data (caller keeps/frees it). To transfer ownership, pass a config with IGSharp_FontConfig_SetFontDataOwnedByAtlas(cfg, true) and allocate font_data with IGSharp_MemAlloc.
-IGSHARP_API IGSharp_Font* IGSharp_FontAtlas_AddFontFromMemoryCompressedTTF(IGSharp_FontAtlas* atlas, const void* compressed_data, int compressed_size, float size_pixels, const IGSharp_FontConfig* font_cfg, const unsigned short* glyph_ranges);
-IGSHARP_API IGSharp_Font* IGSharp_FontAtlas_AddFontFromMemoryCompressedBase85TTF(IGSharp_FontAtlas* atlas, const char* compressed_data_base85, float size_pixels, const IGSharp_FontConfig* font_cfg, const unsigned short* glyph_ranges);
-IGSHARP_API void          IGSharp_FontAtlas_RemoveFont(IGSharp_FontAtlas* atlas, IGSharp_Font* font);
-IGSHARP_API void          IGSharp_FontAtlas_Clear(IGSharp_FontAtlas* atlas);
-IGSHARP_API void          IGSharp_FontAtlas_CompactCache(IGSharp_FontAtlas* atlas);
-IGSHARP_API void          IGSharp_FontAtlas_SetFontLoader(IGSharp_FontAtlas* atlas, const IGSharp_FontLoader* font_loader); // font_loader: const ImFontLoader*
-IGSHARP_API void          IGSharp_FontAtlas_ClearInputData(IGSharp_FontAtlas* atlas);
-IGSHARP_API void          IGSharp_FontAtlas_ClearFonts(IGSharp_FontAtlas* atlas);
-IGSHARP_API void          IGSharp_FontAtlas_ClearTexData(IGSharp_FontAtlas* atlas);
+IGSHARP_API IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFont(IGSharp_FontAtlas* atlas, const IGSharp_FontConfig* font_cfg); // font_cfg: const ImFontConfig*
+IGSHARP_API IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFontDefault(IGSharp_FontAtlas* atlas, const IGSharp_FontConfig* font_cfg);
+IGSHARP_API IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFontDefaultVector(IGSharp_FontAtlas* atlas, const IGSharp_FontConfig* font_cfg);
+IGSHARP_API IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFontDefaultBitmap(IGSharp_FontAtlas* atlas, const IGSharp_FontConfig* font_cfg);
+IGSHARP_API IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFontFromFileTTF(IGSharp_FontAtlas* atlas, const char* filename, float size_pixels, const IGSharp_FontConfig* font_cfg, const uint16_t* glyph_ranges);
+IGSHARP_API IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFontFromMemoryCompressedTTF(IGSharp_FontAtlas* atlas, const void* compressed_data, int32_t compressed_size, float size_pixels, const IGSharp_FontConfig* font_cfg, const uint16_t* glyph_ranges);
+IGSHARP_API IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFontFromMemoryCompressedBase85TTF(IGSharp_FontAtlas* atlas, const char* compressed_data_base85, float size_pixels, const IGSharp_FontConfig* font_cfg, const uint16_t* glyph_ranges);
+IGSHARP_API void          IGSHARP_CALL IGSharp_FontAtlas_RemoveFont(IGSharp_FontAtlas* atlas, IGSharp_Font* font);
+IGSHARP_API void          IGSHARP_CALL IGSharp_FontAtlas_Clear(IGSharp_FontAtlas* atlas);
+IGSHARP_API void          IGSHARP_CALL IGSharp_FontAtlas_CompactCache(IGSharp_FontAtlas* atlas);
+IGSHARP_API void          IGSHARP_CALL IGSharp_FontAtlas_SetFontLoader(IGSharp_FontAtlas* atlas, const IGSharp_FontLoader* font_loader); // font_loader: const ImFontLoader*
+IGSHARP_API void          IGSHARP_CALL IGSharp_FontAtlas_ClearInputData(IGSharp_FontAtlas* atlas);
+IGSHARP_API void          IGSHARP_CALL IGSharp_FontAtlas_ClearFonts(IGSharp_FontAtlas* atlas);
+IGSHARP_API void          IGSHARP_CALL IGSharp_FontAtlas_ClearTexData(IGSharp_FontAtlas* atlas);
 
 // --- Glyph Ranges ---
-IGSHARP_API const unsigned short* IGSharp_FontAtlas_GetGlyphRangesDefault(IGSharp_FontAtlas* atlas); // const ImWchar*
+IGSHARP_API const uint16_t* IGSHARP_CALL IGSharp_FontAtlas_GetGlyphRangesDefault(IGSharp_FontAtlas* atlas); // const ImWchar*
 
-// --- Fonts: Custom rectangles (ImFontAtlasRectId is int; -1 == invalid) ---
-IGSHARP_API int  IGSharp_FontAtlas_AddCustomRect(IGSharp_FontAtlas* atlas, int width, int height, IGSharp_FontAtlasRect* out_r);
-IGSHARP_API void IGSharp_FontAtlas_RemoveCustomRect(IGSharp_FontAtlas* atlas, int id);
-IGSHARP_API bool IGSharp_FontAtlas_GetCustomRect(IGSharp_FontAtlas* atlas, int id, IGSharp_FontAtlasRect* out_r);
+// --- Fonts: Custom rectangles (ImFontAtlasRectId is int32_t; -1 == invalid) ---
+IGSHARP_API int32_t  IGSHARP_CALL IGSharp_FontAtlas_AddCustomRect(IGSharp_FontAtlas* atlas, int32_t width, int32_t height, IGSharp_FontAtlasRect* out_r);
+IGSHARP_API void IGSHARP_CALL IGSharp_FontAtlas_RemoveCustomRect(IGSharp_FontAtlas* atlas, int32_t id);
+IGSHARP_API bool IGSHARP_CALL IGSharp_FontAtlas_GetCustomRect(IGSharp_FontAtlas* atlas, int32_t id, IGSharp_FontAtlasRect* out_r);
 
 // ImFontAtlas member field accessors
 // ImFontAtlas field accessors (ImFontAtlas is a behavioral struct, not mirrored)
 // Input
-IGSHARP_API int   IGSharp_FontAtlas_GetFlags(IGSharp_FontAtlas* atlas);                 // ImFontAtlasFlags
-IGSHARP_API void  IGSharp_FontAtlas_SetFlags(IGSharp_FontAtlas* atlas, int flags);      // ImFontAtlasFlags
-IGSHARP_API int   IGSharp_FontAtlas_GetTexDesiredFormat(IGSharp_FontAtlas* atlas);      // ImTextureFormat
-IGSHARP_API void  IGSharp_FontAtlas_SetTexDesiredFormat(IGSharp_FontAtlas* atlas, int format); // ImTextureFormat
-IGSHARP_API int   IGSharp_FontAtlas_GetTexGlyphPadding(IGSharp_FontAtlas* atlas);
-IGSHARP_API void  IGSharp_FontAtlas_SetTexGlyphPadding(IGSharp_FontAtlas* atlas, int padding);
-IGSHARP_API int   IGSharp_FontAtlas_GetTexMinWidth(IGSharp_FontAtlas* atlas);
-IGSHARP_API void  IGSharp_FontAtlas_SetTexMinWidth(IGSharp_FontAtlas* atlas, int width);
-IGSHARP_API int   IGSharp_FontAtlas_GetTexMinHeight(IGSharp_FontAtlas* atlas);
-IGSHARP_API void  IGSharp_FontAtlas_SetTexMinHeight(IGSharp_FontAtlas* atlas, int height);
-IGSHARP_API int   IGSharp_FontAtlas_GetTexMaxWidth(IGSharp_FontAtlas* atlas);
-IGSHARP_API void  IGSharp_FontAtlas_SetTexMaxWidth(IGSharp_FontAtlas* atlas, int width);
-IGSHARP_API int   IGSharp_FontAtlas_GetTexMaxHeight(IGSharp_FontAtlas* atlas);
-IGSHARP_API void  IGSharp_FontAtlas_SetTexMaxHeight(IGSharp_FontAtlas* atlas, int height);
-IGSHARP_API void* IGSharp_FontAtlas_GetUserData(IGSharp_FontAtlas* atlas);
-IGSHARP_API void  IGSharp_FontAtlas_SetUserData(IGSharp_FontAtlas* atlas, void* user_data);
+IGSHARP_API int32_t   IGSHARP_CALL IGSharp_FontAtlas_GetFlags(IGSharp_FontAtlas* atlas);                 // ImFontAtlasFlags
+IGSHARP_API void  IGSHARP_CALL IGSharp_FontAtlas_SetFlags(IGSharp_FontAtlas* atlas, int32_t flags);      // ImFontAtlasFlags
+IGSHARP_API int32_t   IGSHARP_CALL IGSharp_FontAtlas_GetTexDesiredFormat(IGSharp_FontAtlas* atlas);      // ImTextureFormat
+IGSHARP_API void  IGSHARP_CALL IGSharp_FontAtlas_SetTexDesiredFormat(IGSharp_FontAtlas* atlas, int32_t format); // ImTextureFormat
+IGSHARP_API int32_t   IGSHARP_CALL IGSharp_FontAtlas_GetTexGlyphPadding(IGSharp_FontAtlas* atlas);
+IGSHARP_API void  IGSHARP_CALL IGSharp_FontAtlas_SetTexGlyphPadding(IGSharp_FontAtlas* atlas, int32_t padding);
+IGSHARP_API int32_t   IGSHARP_CALL IGSharp_FontAtlas_GetTexMinWidth(IGSharp_FontAtlas* atlas);
+IGSHARP_API void  IGSHARP_CALL IGSharp_FontAtlas_SetTexMinWidth(IGSharp_FontAtlas* atlas, int32_t width);
+IGSHARP_API int32_t   IGSHARP_CALL IGSharp_FontAtlas_GetTexMinHeight(IGSharp_FontAtlas* atlas);
+IGSHARP_API void  IGSHARP_CALL IGSharp_FontAtlas_SetTexMinHeight(IGSharp_FontAtlas* atlas, int32_t height);
+IGSHARP_API int32_t   IGSHARP_CALL IGSharp_FontAtlas_GetTexMaxWidth(IGSharp_FontAtlas* atlas);
+IGSHARP_API void  IGSHARP_CALL IGSharp_FontAtlas_SetTexMaxWidth(IGSharp_FontAtlas* atlas, int32_t width);
+IGSHARP_API int32_t   IGSHARP_CALL IGSharp_FontAtlas_GetTexMaxHeight(IGSharp_FontAtlas* atlas);
+IGSHARP_API void  IGSHARP_CALL IGSharp_FontAtlas_SetTexMaxHeight(IGSharp_FontAtlas* atlas, int32_t height);
+IGSHARP_API void* IGSHARP_CALL IGSharp_FontAtlas_GetUserData(IGSharp_FontAtlas* atlas);
+IGSHARP_API void  IGSHARP_CALL IGSharp_FontAtlas_SetUserData(IGSharp_FontAtlas* atlas, void* user_data);
 // Output
 // Resolved low-level ImTextureID. Lossy: returns IGSHARP_TEXTUREID_INVALID until the
 // renderer backend has uploaded the atlas texture. To bind the atlas into draw commands
 // before/across uploads, use GetTexData below with the *TextureData image variants.
-IGSHARP_API unsigned long long   IGSharp_FontAtlas_GetTexID(IGSharp_FontAtlas* atlas);
-IGSHARP_API IGSharp_TextureData* IGSharp_FontAtlas_GetTexData(IGSharp_FontAtlas* atlas);               // ImTextureData* (preserves deferred resolution)
-IGSHARP_API bool                 IGSharp_FontAtlas_GetTexPixelsUseColors(IGSharp_FontAtlas* atlas);
-IGSHARP_API void                 IGSharp_FontAtlas_SetTexPixelsUseColors(IGSharp_FontAtlas* atlas, bool v); // set true when rendering colored output into custom rects
-IGSHARP_API IGSharp_Vec2         IGSharp_FontAtlas_GetTexUvScale(IGSharp_FontAtlas* atlas);
-IGSHARP_API IGSharp_Vec2         IGSharp_FontAtlas_GetTexUvWhitePixel(IGSharp_FontAtlas* atlas);
-IGSHARP_API int                  IGSharp_FontAtlas_GetFontCount(IGSharp_FontAtlas* atlas);              // == Fonts.Size
-IGSHARP_API IGSharp_Font*        IGSharp_FontAtlas_GetFont(IGSharp_FontAtlas* atlas, int index);        // -> ImFont* (Fonts[index])
-IGSHARP_API bool                 IGSharp_FontAtlas_GetTexIsBuilt(IGSharp_FontAtlas* atlas);
-IGSHARP_API bool                 IGSharp_FontAtlas_GetLocked(IGSharp_FontAtlas* atlas);
-IGSHARP_API bool                 IGSharp_FontAtlas_GetRendererHasTextures(IGSharp_FontAtlas* atlas);
-IGSHARP_API const char*          IGSharp_FontAtlas_GetFontLoaderName(IGSharp_FontAtlas* atlas);     // == FontLoader->Name
-IGSHARP_API unsigned int         IGSharp_FontAtlas_GetFontLoaderFlags(IGSharp_FontAtlas* atlas);            // shared font-loader flags (e.g. FreeType) for all fonts
-IGSHARP_API void                 IGSharp_FontAtlas_SetFontLoaderFlags(IGSharp_FontAtlas* atlas, unsigned int flags);
+IGSHARP_API uint64_t   IGSHARP_CALL IGSharp_FontAtlas_GetTexID(IGSharp_FontAtlas* atlas);
+IGSHARP_API IGSharp_TextureData* IGSHARP_CALL IGSharp_FontAtlas_GetTexData(IGSharp_FontAtlas* atlas);               // ImTextureData* (preserves deferred resolution)
+IGSHARP_API bool                 IGSHARP_CALL IGSharp_FontAtlas_GetTexPixelsUseColors(IGSharp_FontAtlas* atlas);
+IGSHARP_API void                 IGSHARP_CALL IGSharp_FontAtlas_SetTexPixelsUseColors(IGSharp_FontAtlas* atlas, bool v); // set true when rendering colored output into custom rects
+IGSHARP_API IGSharp_Vec2         IGSHARP_CALL IGSharp_FontAtlas_GetTexUvScale(IGSharp_FontAtlas* atlas);
+IGSHARP_API IGSharp_Vec2         IGSHARP_CALL IGSharp_FontAtlas_GetTexUvWhitePixel(IGSharp_FontAtlas* atlas);
+IGSHARP_API int32_t                  IGSHARP_CALL IGSharp_FontAtlas_GetFontCount(IGSharp_FontAtlas* atlas);              // == Fonts.Size
+IGSHARP_API IGSharp_Font*        IGSHARP_CALL IGSharp_FontAtlas_GetFont(IGSharp_FontAtlas* atlas, int32_t index);        // -> ImFont* (Fonts[index])
+IGSHARP_API bool                 IGSHARP_CALL IGSharp_FontAtlas_GetTexIsBuilt(IGSharp_FontAtlas* atlas);
+IGSHARP_API bool                 IGSHARP_CALL IGSharp_FontAtlas_GetLocked(IGSharp_FontAtlas* atlas);
+IGSHARP_API bool                 IGSHARP_CALL IGSharp_FontAtlas_GetRendererHasTextures(IGSharp_FontAtlas* atlas);
+IGSHARP_API const char*          IGSHARP_CALL IGSharp_FontAtlas_GetFontLoaderName(IGSharp_FontAtlas* atlas);     // == FontLoader->Name
+IGSHARP_API uint32_t         IGSHARP_CALL IGSharp_FontAtlas_GetFontLoaderFlags(IGSharp_FontAtlas* atlas);            // shared font-loader flags (e.g. FreeType) for all fonts
+IGSHARP_API void                 IGSHARP_CALL IGSharp_FontAtlas_SetFontLoaderFlags(IGSharp_FontAtlas* atlas, uint32_t flags);
 
 // ImFontBaked accessors & methods
 // ImFontBaked (runtime per-size data; pointers valid only for the current frame).
 // Most members are [Internal]; exposed as accessor functions rather than a mirror struct.
-IGSHARP_API IGSharp_FontGlyph* IGSharp_FontBaked_FindGlyph(IGSharp_FontBaked* baked, unsigned short c);            // ImWchar; returns ImFontGlyph* (U+FFFD fallback glyph if missing)
-IGSHARP_API IGSharp_FontGlyph* IGSharp_FontBaked_FindGlyphNoFallback(IGSharp_FontBaked* baked, unsigned short c);  // ImWchar; returns ImFontGlyph*, NULL if glyph doesn't exist
-IGSHARP_API float              IGSharp_FontBaked_GetCharAdvance(IGSharp_FontBaked* baked, unsigned short c);        // ImWchar
-IGSHARP_API bool               IGSharp_FontBaked_IsGlyphLoaded(IGSharp_FontBaked* baked, unsigned short c);         // ImWchar
-IGSHARP_API float              IGSharp_FontBaked_GetSize(IGSharp_FontBaked* baked);
-IGSHARP_API float              IGSharp_FontBaked_GetAscent(IGSharp_FontBaked* baked);
-IGSHARP_API float              IGSharp_FontBaked_GetDescent(IGSharp_FontBaked* baked);
-IGSHARP_API float              IGSharp_FontBaked_GetFallbackAdvanceX(IGSharp_FontBaked* baked);
-IGSHARP_API float              IGSharp_FontBaked_GetRasterizerDensity(IGSharp_FontBaked* baked);   // density this baked size is baked at
-IGSHARP_API int                IGSharp_FontBaked_GetGlyphsCount(IGSharp_FontBaked* baked);                  // enumerate all baked glyphs (Glyphs[])
-IGSHARP_API IGSharp_FontGlyph* IGSharp_FontBaked_GetGlyph(IGSharp_FontBaked* baked, int index);             // ImFontGlyph* at index
-IGSHARP_API void               IGSharp_FontBaked_ClearOutputData(IGSharp_FontBaked* baked);                 // [Internal] Don't use unless you know what you're doing
+IGSHARP_API IGSharp_FontGlyph* IGSHARP_CALL IGSharp_FontBaked_FindGlyph(IGSharp_FontBaked* baked, uint16_t c);            // ImWchar; returns ImFontGlyph* (U+FFFD fallback glyph if missing)
+IGSHARP_API IGSharp_FontGlyph* IGSHARP_CALL IGSharp_FontBaked_FindGlyphNoFallback(IGSharp_FontBaked* baked, uint16_t c);  // ImWchar; returns ImFontGlyph*, NULL if glyph doesn't exist
+IGSHARP_API float              IGSHARP_CALL IGSharp_FontBaked_GetCharAdvance(IGSharp_FontBaked* baked, uint16_t c);        // ImWchar
+IGSHARP_API bool               IGSHARP_CALL IGSharp_FontBaked_IsGlyphLoaded(IGSharp_FontBaked* baked, uint16_t c);         // ImWchar
+IGSHARP_API float              IGSHARP_CALL IGSharp_FontBaked_GetSize(IGSharp_FontBaked* baked);
+IGSHARP_API float              IGSHARP_CALL IGSharp_FontBaked_GetAscent(IGSharp_FontBaked* baked);
+IGSHARP_API float              IGSHARP_CALL IGSharp_FontBaked_GetDescent(IGSharp_FontBaked* baked);
+IGSHARP_API float              IGSHARP_CALL IGSharp_FontBaked_GetFallbackAdvanceX(IGSharp_FontBaked* baked);
+IGSHARP_API float              IGSHARP_CALL IGSharp_FontBaked_GetRasterizerDensity(IGSharp_FontBaked* baked);   // density this baked size is baked at
+IGSHARP_API int32_t                IGSHARP_CALL IGSharp_FontBaked_GetGlyphsCount(IGSharp_FontBaked* baked);                  // enumerate all baked glyphs (Glyphs[])
+IGSHARP_API IGSharp_FontGlyph* IGSHARP_CALL IGSharp_FontBaked_GetGlyph(IGSharp_FontBaked* baked, int32_t index);             // ImFontGlyph* at index
+IGSHARP_API void               IGSHARP_CALL IGSharp_FontBaked_ClearOutputData(IGSharp_FontBaked* baked);                 // [Internal] Don't use unless you know what you're doing
 
 // ImFontFlags_
 typedef enum {
@@ -2492,30 +2592,31 @@ typedef enum {
 
 // ImFont accessors & methods
 // ImFont (behavioral struct: 'font' is ImFont*)
-IGSHARP_API bool               IGSharp_Font_IsGlyphInFont(IGSharp_Font* font, unsigned short c);
-IGSHARP_API bool               IGSharp_Font_IsLoaded(IGSharp_Font* font);
-IGSHARP_API const char*        IGSharp_Font_GetDebugName(IGSharp_Font* font);
-IGSHARP_API IGSharp_FontBaked* IGSharp_Font_GetFontBaked(IGSharp_Font* font, float font_size, float density); // returns ImFontBaked*
-IGSHARP_API IGSharp_Vec2       IGSharp_Font_CalcTextSizeA(IGSharp_Font* font, float size, float max_width, float wrap_width, const char* text_begin, const char* text_end, const char** out_remaining);
-IGSHARP_API const char*        IGSharp_Font_CalcWordWrapPosition(IGSharp_Font* font, float size, const char* text, const char* text_end, float wrap_width);
-IGSHARP_API void               IGSharp_Font_RenderChar(IGSharp_Font* font, IGSharp_DrawList* draw_list, float size, IGSharp_Vec2 pos, unsigned int col, unsigned short c, const IGSharp_Vec4* cpu_fine_clip);
-IGSHARP_API void               IGSharp_Font_RenderText(IGSharp_Font* font, IGSharp_DrawList* draw_list, float size, IGSharp_Vec2 pos, unsigned int col, IGSharp_Vec4 clip_rect, const char* text_begin, const char* text_end, float wrap_width, int flags); // flags: ImDrawTextFlags
-IGSHARP_API void               IGSharp_Font_AddRemapChar(IGSharp_Font* font, unsigned short from_codepoint, unsigned short to_codepoint);
-IGSHARP_API bool               IGSharp_Font_IsGlyphRangeUnused(IGSharp_Font* font, unsigned int c_begin, unsigned int c_last);
-IGSHARP_API void               IGSharp_Font_ClearOutputData(IGSharp_Font* font);               // [Internal] Don't use unless you know what you're doing
+IGSHARP_API bool               IGSHARP_CALL IGSharp_Font_IsGlyphInFont(IGSharp_Font* font, uint16_t c);
+IGSHARP_API bool               IGSHARP_CALL IGSharp_Font_IsLoaded(IGSharp_Font* font);
+IGSHARP_API const char*        IGSHARP_CALL IGSharp_Font_GetDebugName(IGSharp_Font* font);
+IGSHARP_API IGSharp_FontBaked* IGSHARP_CALL IGSharp_Font_GetFontBaked(IGSharp_Font* font, float font_size, float density); // returns ImFontBaked*
+IGSHARP_API IGSharp_Vec2       IGSHARP_CALL IGSharp_Font_CalcTextSizeA(IGSharp_Font* font, float size, float max_width, float wrap_width, const char* text_begin, size_t text_length, size_t* out_remaining);
+IGSHARP_API size_t             IGSHARP_CALL IGSharp_Font_CalcWordWrapPosition(IGSharp_Font* font, float size, const char* text, size_t text_length, float wrap_width);
+IGSHARP_API void               IGSHARP_CALL IGSharp_Font_RenderChar(IGSharp_Font* font, IGSharp_DrawList* draw_list, float size, IGSharp_Vec2 pos, uint32_t col, uint16_t c, const IGSharp_Vec4* cpu_fine_clip);
+IGSHARP_API void               IGSHARP_CALL IGSharp_Font_RenderText(IGSharp_Font* font, IGSharp_DrawList* draw_list, float size, IGSharp_Vec2 pos, uint32_t col, IGSharp_Vec4 clip_rect, const char* text_begin, size_t text_length, float wrap_width, int32_t flags); // flags: ImDrawTextFlags
+IGSHARP_API void IGSHARP_CALL IGSharp_Font_AddRemapCodepointToGlyphIndex(IGSharp_Font* font, uint16_t from_codepoint, int32_t font_src_idx, int32_t glyph_idx);
+IGSHARP_API void IGSHARP_CALL IGSharp_Font_AddRemapCodepoint(IGSharp_Font* font, uint16_t from_codepoint, uint16_t to_codepoint);
+IGSHARP_API bool               IGSHARP_CALL IGSharp_Font_IsGlyphRangeUnused(IGSharp_Font* font, uint32_t c_begin, uint32_t c_last);
+IGSHARP_API void               IGSHARP_CALL IGSharp_Font_ClearOutputData(IGSharp_Font* font);               // [Internal] Don't use unless you know what you're doing
 // ImFont field accessors
-IGSHARP_API IGSharp_FontAtlas* IGSharp_Font_GetOwnerAtlas(IGSharp_Font* font);   // ImFontAtlas* this font was loaded into
-IGSHARP_API int                IGSharp_Font_GetFlags(IGSharp_Font* font); // ImFontFlags
-IGSHARP_API void               IGSharp_Font_SetFlags(IGSharp_Font* font, int flags); // ImFontFlags
-IGSHARP_API unsigned short     IGSharp_Font_GetFallbackChar(IGSharp_Font* font);
-IGSHARP_API void               IGSharp_Font_SetFallbackChar(IGSharp_Font* font, unsigned short c);
-IGSHARP_API unsigned short     IGSharp_Font_GetEllipsisChar(IGSharp_Font* font);
-IGSHARP_API void               IGSharp_Font_SetEllipsisChar(IGSharp_Font* font, unsigned short c);
+IGSHARP_API IGSharp_FontAtlas* IGSHARP_CALL IGSharp_Font_GetOwnerAtlas(IGSharp_Font* font);   // ImFontAtlas* this font was loaded into
+IGSHARP_API int32_t                IGSHARP_CALL IGSharp_Font_GetFlags(IGSharp_Font* font); // ImFontFlags
+IGSHARP_API void               IGSHARP_CALL IGSharp_Font_SetFlags(IGSharp_Font* font, int32_t flags); // ImFontFlags
+IGSHARP_API uint16_t     IGSHARP_CALL IGSharp_Font_GetFallbackChar(IGSharp_Font* font);
+IGSHARP_API void               IGSHARP_CALL IGSharp_Font_SetFallbackChar(IGSharp_Font* font, uint16_t c);
+IGSHARP_API uint16_t     IGSHARP_CALL IGSharp_Font_GetEllipsisChar(IGSharp_Font* font);
+IGSHARP_API void               IGSHARP_CALL IGSharp_Font_SetEllipsisChar(IGSharp_Font* font, uint16_t c);
 // When swapping EllipsisChar to a custom char, clear EllipsisAutoBake so the "..." glyph isn't re-baked over it.
-IGSHARP_API bool  IGSharp_Font_GetEllipsisAutoBake(IGSharp_Font* font);
-IGSHARP_API void  IGSharp_Font_SetEllipsisAutoBake(IGSharp_Font* font, bool v);
-IGSHARP_API float IGSharp_Font_GetLegacySize(IGSharp_Font* font);
-IGSHARP_API void  IGSharp_Font_SetLegacySize(IGSharp_Font* font, float size);
+IGSHARP_API bool  IGSHARP_CALL IGSharp_Font_GetEllipsisAutoBake(IGSharp_Font* font);
+IGSHARP_API void  IGSHARP_CALL IGSharp_Font_SetEllipsisAutoBake(IGSharp_Font* font, bool v);
+IGSHARP_API float IGSHARP_CALL IGSharp_Font_GetLegacySize(IGSharp_Font* font);
+IGSHARP_API void  IGSHARP_CALL IGSharp_Font_SetLegacySize(IGSharp_Font* font, float size);
 
 //-----------------------------------------------------------------------------
 // [SECTION] Viewports
@@ -2535,19 +2636,19 @@ typedef enum IGSharp_ViewportFlags
 // Core fields (ID/Flags/Pos/Size/FramebufferScale/WorkPos/WorkSize) are intentionally read-only:
 // Dear ImGui rewrites them every frame from io.DisplaySize etc., so a setter would have no lasting
 // effect. Only the backend-owned PlatformHandle/PlatformHandleRaw fields below have setters.
-IGSHARP_API unsigned int IGSharp_Viewport_GetID(IGSharp_Viewport* viewport);
-IGSHARP_API int          IGSharp_Viewport_GetFlags(IGSharp_Viewport* viewport); // ImGuiViewportFlags
-IGSHARP_API IGSharp_Vec2 IGSharp_Viewport_GetPos(IGSharp_Viewport* viewport);
-IGSHARP_API IGSharp_Vec2 IGSharp_Viewport_GetSize(IGSharp_Viewport* viewport);
-IGSHARP_API IGSharp_Vec2 IGSharp_Viewport_GetFramebufferScale(IGSharp_Viewport* viewport);
-IGSHARP_API IGSharp_Vec2 IGSharp_Viewport_GetWorkPos(IGSharp_Viewport* viewport);
-IGSHARP_API IGSharp_Vec2 IGSharp_Viewport_GetWorkSize(IGSharp_Viewport* viewport);
-IGSHARP_API void*        IGSharp_Viewport_GetPlatformHandle(IGSharp_Viewport* viewport);
-IGSHARP_API void         IGSharp_Viewport_SetPlatformHandle(IGSharp_Viewport* viewport, void* handle);
-IGSHARP_API void*        IGSharp_Viewport_GetPlatformHandleRaw(IGSharp_Viewport* viewport);
-IGSHARP_API void         IGSharp_Viewport_SetPlatformHandleRaw(IGSharp_Viewport* viewport, void* handle);
-IGSHARP_API IGSharp_Vec2 IGSharp_Viewport_GetCenter(IGSharp_Viewport* viewport);
-IGSHARP_API IGSharp_Vec2 IGSharp_Viewport_GetWorkCenter(IGSharp_Viewport* viewport);
+IGSHARP_API uint32_t IGSHARP_CALL IGSharp_Viewport_GetID(IGSharp_Viewport* viewport);
+IGSHARP_API int32_t          IGSHARP_CALL IGSharp_Viewport_GetFlags(IGSharp_Viewport* viewport); // ImGuiViewportFlags
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_Viewport_GetPos(IGSharp_Viewport* viewport);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_Viewport_GetSize(IGSharp_Viewport* viewport);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_Viewport_GetFramebufferScale(IGSharp_Viewport* viewport);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_Viewport_GetWorkPos(IGSharp_Viewport* viewport);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_Viewport_GetWorkSize(IGSharp_Viewport* viewport);
+IGSHARP_API void*        IGSHARP_CALL IGSharp_Viewport_GetPlatformHandle(IGSharp_Viewport* viewport);
+IGSHARP_API void         IGSHARP_CALL IGSharp_Viewport_SetPlatformHandle(IGSharp_Viewport* viewport, void* handle);
+IGSHARP_API void*        IGSHARP_CALL IGSharp_Viewport_GetPlatformHandleRaw(IGSharp_Viewport* viewport);
+IGSHARP_API void         IGSHARP_CALL IGSharp_Viewport_SetPlatformHandleRaw(IGSharp_Viewport* viewport, void* handle);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_Viewport_GetCenter(IGSharp_Viewport* viewport);
+IGSHARP_API IGSharp_Vec2 IGSHARP_CALL IGSharp_Viewport_GetWorkCenter(IGSharp_Viewport* viewport);
 
 //-----------------------------------------------------------------------------
 // [SECTION] Platform Dependent Interfaces
@@ -2562,39 +2663,58 @@ IGSHARP_API IGSharp_Vec2 IGSharp_Viewport_GetWorkCenter(IGSharp_Viewport* viewpo
 
 // Function-pointer typedefs for the clipboard/open-in-shell/IME override setters.
 // viewport/ime_data are opaque (ImGuiViewport* / ImGuiPlatformImeData*).
-typedef const char* (*IGSharp_Platform_GetClipboardTextFn)(IGSharp_Context* ctx);
-typedef void        (*IGSharp_Platform_SetClipboardTextFn)(IGSharp_Context* ctx, const char* text);
-typedef bool        (*IGSharp_Platform_OpenInShellFn)(IGSharp_Context* ctx, const char* path);
-typedef void        (*IGSharp_Platform_SetImeDataFn)(IGSharp_Context* ctx, IGSharp_Viewport* viewport, IGSharp_PlatformImeData* ime_data);
+typedef const char* (IGSHARP_CALL *IGSharp_Platform_GetClipboardTextFn)(IGSharp_Context* ctx);
+typedef void        (IGSHARP_CALL *IGSharp_Platform_SetClipboardTextFn)(IGSharp_Context* ctx, const char* text);
+typedef bool        (IGSHARP_CALL *IGSharp_Platform_OpenInShellFn)(IGSharp_Context* ctx, const char* path);
+typedef void        (IGSHARP_CALL *IGSharp_Platform_SetImeDataFn)(IGSharp_Context* ctx, IGSharp_Viewport* viewport, IGSharp_PlatformImeData* ime_data);
 
 // Override setters for the platform handler function pointers, each followed by the
 // accessors for its user-data field (mirroring the upstream field interleaving).
-IGSHARP_API void           IGSharp_PlatformIO_SetPlatformGetClipboardTextFn(IGSharp_PlatformIO* pio, IGSharp_Platform_GetClipboardTextFn fn);
-IGSHARP_API void           IGSharp_PlatformIO_SetPlatformSetClipboardTextFn(IGSharp_PlatformIO* pio, IGSharp_Platform_SetClipboardTextFn fn);
-IGSHARP_API void*          IGSharp_PlatformIO_GetPlatformClipboardUserData(IGSharp_PlatformIO* pio);
-IGSHARP_API void           IGSharp_PlatformIO_SetPlatformClipboardUserData(IGSharp_PlatformIO* pio, void* user_data);
-IGSHARP_API void           IGSharp_PlatformIO_SetPlatformOpenInShellFn(IGSharp_PlatformIO* pio, IGSharp_Platform_OpenInShellFn fn);
-IGSHARP_API void*          IGSharp_PlatformIO_GetPlatformOpenInShellUserData(IGSharp_PlatformIO* pio);
-IGSHARP_API void           IGSharp_PlatformIO_SetPlatformOpenInShellUserData(IGSharp_PlatformIO* pio, void* user_data);
-IGSHARP_API void           IGSharp_PlatformIO_SetPlatformSetImeDataFn(IGSharp_PlatformIO* pio, IGSharp_Platform_SetImeDataFn fn);
-IGSHARP_API void*          IGSharp_PlatformIO_GetPlatformImeUserData(IGSharp_PlatformIO* pio);
-IGSHARP_API void           IGSharp_PlatformIO_SetPlatformImeUserData(IGSharp_PlatformIO* pio, void* user_data);
-IGSHARP_API unsigned short IGSharp_PlatformIO_GetPlatformLocaleDecimalPoint(IGSharp_PlatformIO* pio); // ImWchar
-IGSHARP_API void           IGSharp_PlatformIO_SetPlatformLocaleDecimalPoint(IGSharp_PlatformIO* pio, unsigned short c); // ImWchar
-IGSHARP_API int            IGSharp_PlatformIO_GetRendererTextureMaxWidth(IGSharp_PlatformIO* pio);
-IGSHARP_API void           IGSharp_PlatformIO_SetRendererTextureMaxWidth(IGSharp_PlatformIO* pio, int v);
-IGSHARP_API int            IGSharp_PlatformIO_GetRendererTextureMaxHeight(IGSharp_PlatformIO* pio);
-IGSHARP_API void           IGSharp_PlatformIO_SetRendererTextureMaxHeight(IGSharp_PlatformIO* pio, int v);
-IGSHARP_API void*          IGSharp_PlatformIO_GetRendererRenderState(IGSharp_PlatformIO* pio);
-IGSHARP_API void           IGSharp_PlatformIO_SetRendererRenderState(IGSharp_PlatformIO* pio, void* render_state);
+IGSHARP_API IGSharp_Platform_SetImeDataFn IGSHARP_CALL IGSharp_PlatformIO_GetPlatformSetImeDataFn(IGSharp_PlatformIO* pio);
+IGSHARP_API IGSharp_Platform_OpenInShellFn IGSHARP_CALL IGSharp_PlatformIO_GetPlatformOpenInShellFn(IGSharp_PlatformIO* pio);
+IGSHARP_API IGSharp_Platform_SetClipboardTextFn IGSHARP_CALL IGSharp_PlatformIO_GetPlatformSetClipboardTextFn(IGSharp_PlatformIO* pio);
+IGSHARP_API IGSharp_Platform_GetClipboardTextFn IGSHARP_CALL IGSharp_PlatformIO_GetPlatformGetClipboardTextFn(IGSharp_PlatformIO* pio);
+IGSHARP_API void           IGSHARP_CALL IGSharp_PlatformIO_SetPlatformGetClipboardTextFn(IGSharp_PlatformIO* pio, IGSharp_Platform_GetClipboardTextFn fn);
+IGSHARP_API void           IGSHARP_CALL IGSharp_PlatformIO_SetPlatformSetClipboardTextFn(IGSharp_PlatformIO* pio, IGSharp_Platform_SetClipboardTextFn fn);
+IGSHARP_API void*          IGSHARP_CALL IGSharp_PlatformIO_GetPlatformClipboardUserData(IGSharp_PlatformIO* pio);
+IGSHARP_API void           IGSHARP_CALL IGSharp_PlatformIO_SetPlatformClipboardUserData(IGSharp_PlatformIO* pio, void* user_data);
+IGSHARP_API void           IGSHARP_CALL IGSharp_PlatformIO_SetPlatformOpenInShellFn(IGSharp_PlatformIO* pio, IGSharp_Platform_OpenInShellFn fn);
+IGSHARP_API void*          IGSHARP_CALL IGSharp_PlatformIO_GetPlatformOpenInShellUserData(IGSharp_PlatformIO* pio);
+IGSHARP_API void           IGSHARP_CALL IGSharp_PlatformIO_SetPlatformOpenInShellUserData(IGSharp_PlatformIO* pio, void* user_data);
+IGSHARP_API void           IGSHARP_CALL IGSharp_PlatformIO_SetPlatformSetImeDataFn(IGSharp_PlatformIO* pio, IGSharp_Platform_SetImeDataFn fn);
+IGSHARP_API void*          IGSHARP_CALL IGSharp_PlatformIO_GetPlatformImeUserData(IGSharp_PlatformIO* pio);
+IGSHARP_API void           IGSHARP_CALL IGSharp_PlatformIO_SetPlatformImeUserData(IGSharp_PlatformIO* pio, void* user_data);
+IGSHARP_API uint16_t IGSHARP_CALL IGSharp_PlatformIO_GetPlatformLocaleDecimalPoint(IGSharp_PlatformIO* pio); // ImWchar
+IGSHARP_API void           IGSHARP_CALL IGSharp_PlatformIO_SetPlatformLocaleDecimalPoint(IGSharp_PlatformIO* pio, uint16_t c); // ImWchar
+// Session start date as YYYYMMDD; zero disables date-based ini cleanup.
+IGSHARP_API int32_t            IGSHARP_CALL IGSharp_PlatformIO_GetPlatformSessionDate(IGSharp_PlatformIO* pio);
+IGSHARP_API void           IGSHARP_CALL IGSharp_PlatformIO_SetPlatformSessionDate(IGSharp_PlatformIO* pio, int32_t date);
+IGSHARP_API int32_t            IGSHARP_CALL IGSharp_PlatformIO_GetRendererTextureMaxWidth(IGSharp_PlatformIO* pio);
+IGSHARP_API void           IGSHARP_CALL IGSharp_PlatformIO_SetRendererTextureMaxWidth(IGSharp_PlatformIO* pio, int32_t v);
+IGSHARP_API int32_t            IGSHARP_CALL IGSharp_PlatformIO_GetRendererTextureMaxHeight(IGSharp_PlatformIO* pio);
+IGSHARP_API void           IGSHARP_CALL IGSharp_PlatformIO_SetRendererTextureMaxHeight(IGSharp_PlatformIO* pio, int32_t v);
+IGSHARP_API void*          IGSHARP_CALL IGSharp_PlatformIO_GetRendererRenderState(IGSharp_PlatformIO* pio);
+IGSHARP_API void           IGSHARP_CALL IGSharp_PlatformIO_SetRendererRenderState(IGSharp_PlatformIO* pio, void* render_state);
+
+// Standard renderer callbacks may be NULL when unsupported. Use with DrawList_AddCallback.
+// Custom renderers may install these; keep callback delegates alive until cleared.
+IGSHARP_API IGSharp_DrawCallback IGSHARP_CALL IGSharp_PlatformIO_GetDrawCallbackResetRenderState(IGSharp_PlatformIO* pio);
+IGSHARP_API void IGSHARP_CALL IGSharp_PlatformIO_SetDrawCallbackResetRenderState(IGSharp_PlatformIO* pio, IGSharp_DrawCallback callback);
+IGSHARP_API IGSharp_DrawCallback IGSHARP_CALL IGSharp_PlatformIO_GetDrawCallbackSetSamplerLinear(IGSharp_PlatformIO* pio);
+IGSHARP_API void IGSHARP_CALL IGSharp_PlatformIO_SetDrawCallbackSetSamplerLinear(IGSharp_PlatformIO* pio, IGSharp_DrawCallback callback);
+IGSHARP_API IGSharp_DrawCallback IGSHARP_CALL IGSharp_PlatformIO_GetDrawCallbackSetSamplerNearest(IGSharp_PlatformIO* pio);
+IGSHARP_API void IGSHARP_CALL IGSharp_PlatformIO_SetDrawCallbackSetSamplerNearest(IGSharp_PlatformIO* pio, IGSharp_DrawCallback callback);
+IGSHARP_API IGSharp_DrawCallback IGSHARP_CALL IGSharp_PlatformIO_GetDrawCallbackSetSamplerFromTex(IGSharp_PlatformIO* pio);
+IGSHARP_API void IGSHARP_CALL IGSharp_PlatformIO_SetDrawCallbackSetSamplerFromTex(IGSharp_PlatformIO* pio, IGSharp_DrawCallback callback);
+
 // Textures list (ImVector<ImTextureData*>). Needed by a renderer backend to destroy textures at shutdown,
 // when no ImDrawData is available. GetTexture returns the ImTextureData* at index.
-IGSHARP_API int                  IGSharp_PlatformIO_GetTexturesCount(IGSharp_PlatformIO* pio);
-IGSHARP_API IGSharp_TextureData* IGSharp_PlatformIO_GetTexture(IGSharp_PlatformIO* pio, int index);
+IGSHARP_API int32_t                  IGSHARP_CALL IGSharp_PlatformIO_GetTexturesCount(IGSharp_PlatformIO* pio);
+IGSHARP_API IGSharp_TextureData* IGSHARP_CALL IGSharp_PlatformIO_GetTexture(IGSharp_PlatformIO* pio, int32_t index);
 
 // Member functions.
-IGSHARP_API void IGSharp_PlatformIO_ClearPlatformHandlers(IGSharp_PlatformIO* pio);
-IGSHARP_API void IGSharp_PlatformIO_ClearRendererHandlers(IGSharp_PlatformIO* pio);
+IGSHARP_API void IGSHARP_CALL IGSharp_PlatformIO_ClearPlatformHandlers(IGSharp_PlatformIO* pio);
+IGSHARP_API void IGSHARP_CALL IGSharp_PlatformIO_ClearRendererHandlers(IGSharp_PlatformIO* pio);
 
 // ImGuiPlatformImeData
 // Platform IME data for the platform_io.Platform_SetImeDataFn() callback.
@@ -2605,7 +2725,7 @@ struct IGSharp_PlatformImeData {
     bool          WantTextInput;     // A widget wants text input, not necessarily IME to be visible.
     IGSharp_Vec2  InputPos;          // Position of input cursor (for IME).
     float         InputLineHeight;   // Line height (for IME).
-    unsigned int  ViewportId;        // ImGuiID — ID of platform window/viewport.
+    uint32_t  ViewportId;        // ImGuiID — ID of platform window/viewport.
 };
 
 //-----------------------------------------------------------------------------

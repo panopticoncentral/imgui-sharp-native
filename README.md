@@ -52,11 +52,11 @@ SDL3 instance.
 
 ```xml
 <PackageReference Include="SdlSharp" Version="..." />
-<PackageReference Include="ImguiSharp.Redist" Version="0.3.0-preview.3" />
+<PackageReference Include="ImguiSharp.Redist" Version="0.4.0-preview.1" />
 ```
 
-`SdlSharp.ImGui` depends transitively via `SdlSharp`; applications only need
-to add `ImguiSharp.Redist` if they use the ImGui binding directly.
+`SdlSharp.ImGui` references both `SdlSharp` and `ImguiSharp.Redist`. Applications
+using that managed package receive its native dependencies transitively.
 
 ## Publishing
 
@@ -72,58 +72,103 @@ publisher on nuget.org.
 
 ## ImGui version
 
-Pinned by the `third_party/imgui` submodule SHA. See the current tag with
+Currently **Dear ImGui v1.93.0**, pinned by the `third_party/imgui` submodule
+SHA (`c1aaac65e896a45f81f47a4d68f9959e0f86c859`). See the current tag with
 `git -C third_party/imgui describe --tags HEAD`.
 
-### Bumping
+### Alpha ABI reset (0.4.0 / ABI 1)
 
-```bash
-cd third_party/imgui
-git fetch --tags
-git checkout vX.Y.Z         # pick the new release tag
-cd ../..
-git add third_party/imgui
-git commit -m "Bump Dear ImGui to vX.Y.Z"
+This release intentionally replaces the previous alpha API. Update native binaries
+and managed bindings together. There are no compatibility entry points.
+
+- Drawing calls use the complete upstream signature, including flags and the
+  current thickness/flags order. InputText calls include callback/user-data
+  arguments; SDL_GPU rendering includes the optional pipeline argument.
+- All image and texture-stack calls accept `IGSharp_TextureRef`: either a 64-bit
+  `ID` or a borrowed `Data` pointer, with the other member zero. This preserves
+  deferred texture upload without duplicate `*TextureData` entry points.
+- Bounded text uses UTF-8 pointer/byte-count pairs. Text measurement and wrapping
+  return byte offsets into the input, never a pointer into temporary managed data.
+- Owned helpers consistently use `Create`/`Destroy`. `DrawData`, `TextureData` and
+  typed `TextureList` containers can be constructed independently. Containers
+  borrow their draw lists/textures; they do not destroy them.
+- Font memory operations explicitly say `Copy`, `Borrow`, or `Transfer` and
+  override the configuration's ownership setting. Copy is the managed default.
+  Transfer consumes memory allocated by `IGSharp_MemAlloc`, including on failure.
+  Missing font files return NULL. `FontConfig.Flags` is available before loading.
+- Removed the old draw-flag aliases, reset-callback sentinel, `SetColorEditOptions`
+  and `AddRemapChar` shim. Use current `DrawFlags`, PlatformIO callback getters,
+  `IO.ConfigColorEditFlags` and `Font_AddRemapCodepoint` respectively.
+- ImGui 1.93 changes enum values and IO/Style fields. Regenerate instead of copying
+  old definitions. Glyph codepoints and draw indices remain explicitly 16-bit;
+  texture IDs are 64-bit on every platform. C booleans are one byte and all
+  entry points/callbacks use cdecl.
+
+### Generated C# interop
+
+Both public C headers are the source of truth. `bindings/` contains generated
+.NET 10 imports, enums, inline-array structs, UTF-8 convenience adapters, and
+runtime layout validation. The generator needs Python 3.9+ and Clang; consumers
+of its committed output do not.
+
+```sh
+python3 scripts/generate-bindings.py
+python3 scripts/generate-bindings.py --check
+python3 scripts/check-api-coverage.py
 ```
 
-Then push — CI rebuilds all 5 RIDs and the new `ImguiSharp.Redist` preview
-can be cut by pushing a `v*` release tag.
+`Native.cs` exposes raw pointer signatures. `Native.Utf8.cs` adds span overloads:
+bounded text derives its byte count from the span; NUL-terminated C strings must
+include their terminator (an empty span represents NULL). Do not use independent
+marshalled strings as a begin/end pair. Borrowed string results stay pointers so
+.NET never frees native-owned storage.
 
-### After a bump, verify
+Call `Native.ValidateAbi()` before reading any mirrored struct. It verifies the
+wrapper version/schema, then every struct size, alignment, and field offset.
+The schema includes declarations and enum values, so equal-size layout or enum
+changes cannot silently pass. The generated mirrors are for pointer access;
+use the generated imports rather than `Marshal.StructureToPtr` for bool fields.
 
-1. **Read the upstream changelog** in `third_party/imgui/docs/CHANGELOG.txt`
-   — skim for renamed/removed public APIs, struct layout changes, and new
-   APIs worth wrapping.
-2. **Local build still clean** — any rename of a field we read directly
-   (on `ImGuiIO`, `ImGuiStyle`, `ImGuiListClipper`, `ImGuiPayload`,
-   `ImGuiMultiSelectIO`, `ImGuiSelectionRequest`, `ImGuiTableSortSpecs`,
-   `ImGuiInputTextCallbackData`) shows up as a compile error in
-   `imgui_sharp.cpp` — fix the shim.
-3. **Binding layout validation still passes at runtime.** The C# binding
-   calls `IGSharp_ValidateLayouts` with its mirrored struct sizes. A false
-   result requires matching binding updates before releasing. This checks
-   sizes, not individual binding field offsets or same-size semantic changes.
-   `IGSharp_CheckVersion` separately checks the native build against its own
-   ImGui headers; it receives no caller version or layout information.
-4. **CI green on all 5 matrix legs.**
-5. **New APIs worth wrapping?** — `git -C third_party/imgui log vOLD..vNEW -- imgui.h`
-   shows changes to the public header. Consider exposing any additions
-   that fit the coverage criteria in the API table above.
+To regenerate the companion SdlSharp project, run its `scripts/gen-imgui-native.py`
+with `IMGUI_SHARP_NATIVE_REPO` pointing here. Set `IGSHARP_EXTERNAL_SDL` when using
+SdlSharp's SDL handle definitions instead of the standalone test definitions.
 
-### Version sensitivity
+### Interop lifetime rules
 
-- Always ship `ImguiSharp.Redist` and the matching `SdlSharp.ImGui` binding
-  together. The binding's startup size checks catch size mismatches, but do
-  not guarantee compatibility across different ImGui versions.
-- Breaking upstream changes warrant an `ImguiSharp.Redist` major version
-  bump.
-- The `-docking` tag is a separate upstream branch we don't track.
-  Switching would require additional shims for multi-viewport,
-  `ImGuiPlatformIO`, and dock-builder APIs.
+Destroy owned objects on their owner thread, before their context. Never destroy
+borrowed handles returned by getters. Frame views expire at the next frame;
+container buffers and storage references may be invalidated by mutation. Keep
+borrowed font data and glyph ranges alive until the font is removed. Adding a font
+copies its config and exclusion ranges, but retains its legacy glyph ranges.
+
+Keep callbacks and their state alive until unregistered and all queued callbacks
+have completed. Catch managed exceptions in callback trampolines. Use the new
+PlatformIO callback getters to save/restore handlers. `TextureData.QueueUserData`
+allows rendering queues to communicate retained texture references; clear it when
+the queue releases the texture. `DrawCmd_GetInfo` provides a command snapshot in
+one native call while preserving its deferred texture reference.
+
+### Shared-library P/Invoke tests
+
+After configuring with `-DIMGUI_SHARP_BUILD_TESTS=ON` and building, run:
+
+```sh
+ctest --test-dir build --output-on-failure
+dotnet run --project tests/interop -- \
+  "$PWD/build/libimgui_sharp.dylib" \
+  "$PWD/third_party/imgui/misc/fonts/ProggyClean.ttf"
+```
+
+On Windows, pass the absolute path to `build/Release/imgui_sharp.dll`. Test builds
+stage SDL next to the native library. The macOS fetch/build scripts re-sign the
+standalone dylibs after install-name changes. CI verifies generated files and
+upstream namespace/enum coverage, resolves every export, and runs the P/Invoke
+suite on matching architectures (including a self-contained win-x86 process).
+Cross-architecture jobs compile/publish tests but do not claim runtime validation.
 
 ## API coverage
 
-The wrapper exports 867 `IGSharp_*` C functions covering essentially the
+The wrapper exports 923 `IGSharp_*` C functions covering essentially the
 entire master-branch public API: the everyday widget surface (windows,
 layout, ID/style stacks, all widget families, popups, menus, tables, tabs),
 the DrawList API, fonts and font introspection, ListClipper, InputText
@@ -143,8 +188,9 @@ the asserts in `src/imgui_sharp_layout_check.cpp`.
 
 ### Intentionally skipped APIs
 
-The main exclusions are listed below. Opaque objects also hide internal fields,
-and `ImGuiSelectionBasicStorage::Swap` is intentionally omitted.
+The main exclusions are listed below. Opaque objects also hide internal fields.
+Text-filter input buffers are accessible with `TextFilter_GetInputBuf` and
+`GetInputBufSize`; call `TextFilter_Build` after editing the buffer.
 
 | Category | Examples | Reason | Addable? |
 |---|---|---|---|
@@ -163,21 +209,28 @@ snapshots, not lists that can be reset or extended.
 
 ## Backend coverage
 
-The SDL3 platform wrapper supports SDL_GPU initialization, events, frame setup,
-and shutdown. The SDL_GPU renderer supports initialization, frame preparation,
-rendering, and shutdown. `IGSharp_ImplSDLGPU3_RenderDrawDataWithPipeline` accepts
-an optional custom graphics pipeline; the original `RenderDrawData` entry point
-continues to use the default pipeline.
+The SDL3 platform wrapper supports all upstream initialization modes, events,
+frame setup, shutdown, gamepad selection, and mouse-capture configuration.
+Only the SDL_GPU renderer is bundled; other platform initialization modes require
+the caller to provide a renderer. The SDL_GPU wrapper supports initialization,
+frame preparation, rendering, shutdown, device-object recreation, manual
+`UpdateTexture`, and access to the callback render-state device.
+`IGSharp_ImplSDLGPU3_RenderDrawData` accepts an optional custom graphics pipeline;
+pass NULL for the backend default pipeline.
 
-Device-object recreation, manual `UpdateTexture`, and typed access to the
-SDL_GPU callback render state (including sampler selection) are not exposed.
-Other SDL3 renderer initialization modes are also outside this backend's scope.
+Sampler selection uses the standard `PlatformIO_GetDrawCallbackSetSamplerLinear`
+and `SetSamplerNearest` callbacks with `DrawList_AddCallback`. The borrowed render
+state device is available only during rendering. Device recreation and manual
+texture updates must run outside an active render pass.
 
 ## Regression checks
 
 The opt-in tests run headlessly and compile the public headers as C and C++.
-They exercise standalone draw-list creation/reuse, glyph-range size queries
-and copying, and custom/default pipeline forwarding against recording stubs.
+They exercise standalone draw-list creation/reuse at Retina density, compare
+v1.93 drawing geometry with direct upstream calls (including flag forwarding and
+the preserved argument order), test callback resolution, popup returns, color
+options, text filtering, selection swapping, glyph-range copying, and backend
+forwarding against recording stubs.
 
 ```sh
 cmake -S . -B build -DIMGUI_SHARP_BUILD_TESTS=ON -DSDL3_ROOT="/path/to/SDL3"

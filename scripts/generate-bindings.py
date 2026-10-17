@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Generate raw P/Invokes, safe UTF-8 adapters, enums and ABI probes from both C headers.
+Requires Python 3.9+ and Clang. No SDK, native build, or third-party Python packages.
+The committed output is usable without Clang; --check verifies it in CI.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--output', type=Path, default=ROOT / 'bindings')
+parser.add_argument('--check', action='store_true')
+parser.add_argument('--target', help='Optional Clang target triple for portability checks')
+parser.add_argument('--clang', default=os.environ.get('CLANG', 'clang'))
+args = parser.parse_args()
+headers = [ROOT / 'src/imgui_sharp.h', ROOT / 'src/imgui_sharp_backend.h']
+source = '\n'.join(p.read_text() for p in headers)
+# Hash the complete declaration contract, including scalar widths, enums and arrays.
+tokens = re.sub(r'/\*.*?\*/|//[^\n]*', '', source, flags=re.S)
+abi_version = int(re.search(r'#define IGSHARP_ABI_VERSION (\d+)', source)[1])
+schema = hashlib.sha256(' '.join(re.findall(r'\w+|[^\s\w]', tokens)).encode()).hexdigest()
+ast = json.loads(subprocess.check_output([args.clang, *(['--target='+args.target] if args.target else []), '-ffreestanding', '-x', 'c', '-std=c11', '-Wno-pragma-once-outside-header', '-Xclang', '-ast-dump=json', '-fsyntax-only', str(headers[1])], text=True))
+nodes = {}
+def walk(n):
+    if 'id' in n: nodes[n['id']] = n
+    for child in n.get('inner', []): walk(child)
+walk(ast)
+records = {}; enums = {}; aliases = {}; callbacks = {}
+for n in nodes.values():
+    if n.get('kind') != 'TypedefDecl': continue
+    name = n.get('name', '')
+    if not name.startswith(('IGSharp_', 'SDL_')): continue
+    aliases[name] = n['type']['qualType']
+    if '(*' in n['type']['qualType']: callbacks[name] = n['type']['qualType']
+    def tag(x):
+        if 'ownedTagDecl' in x: return x['ownedTagDecl']['id']
+        for child in x.get('inner', []):
+            result = tag(child)
+            if result: return result
+    ident = tag(n)
+    if ident:
+        decl = nodes[ident]
+        if decl['kind'] == 'RecordDecl': records[name] = decl
+        if decl['kind'] == 'EnumDecl': enums[name] = decl
+# Named records may have a later complete definition.
+for n in nodes.values():
+    if n.get('kind') == 'RecordDecl' and n.get('name', '').startswith(('IGSharp_', 'SDL_')):
+        name = n['name']
+        if n.get('completeDefinition') or name not in records: records[name] = n
+functions = [n for n in nodes.values() if n.get('kind') == 'FunctionDecl' and n.get('name', '').startswith('IGSharp_')]
+functions.sort(key=lambda n: n['name'])
+scalars = {'void':'void','bool':'bool','char':'byte','signed char':'sbyte','unsigned char':'byte',
+           'int':'int','unsigned int':'uint','short':'short','unsigned short':'ushort',
+           'long long':'long','unsigned long long':'ulong','float':'float','double':'double',
+           'size_t':'nuint','int32_t':'int','uint32_t':'uint','int64_t':'long','uint64_t':'ulong',
+           'int16_t':'short','uint16_t':'ushort','int8_t':'sbyte','uint8_t':'byte'}
+keywords = set('in out ref params base event object string fixed byte bool int float double char new this lock value internal'.split())
+def ident(s): return '@'+s if s in keywords else s
+def fieldname(s): return s[0].upper()+s[1:]
+def split_params(s):
+    parts=[]; depth=0; start=0
+    for i,c in enumerate(s):
+        if c in '([': depth+=1
+        elif c in ')]': depth-=1
+        elif c==',' and depth==0: parts.append(s[start:i].strip()); start=i+1
+    parts.append(s[start:].strip())
+    return [] if parts==['void'] or parts==[''] else parts
+
+def cstype(s, callback=False):
+    s=re.sub(r'__attribute__\(\(.*?\)\)', '', s)
+    s=re.sub(r'\b(const|struct|union|__cdecl|__ptr64)\b', '', s)
+    s=' '.join(s.split()).strip()
+    if s in callbacks: return cstype(callbacks[s], True)
+    match=re.match(r'^(.*?)\(\s*\*\s*\)\s*\((.*)\)$',s)
+    if match:
+        ret,params=match.groups()
+        return 'delegate* unmanaged[Cdecl]<'+', '.join(cstype(p,True) for p in split_params(params))+(', ' if split_params(params) else '')+cstype(ret,True)+'>'
+    if s.endswith('*'): return cstype(s[:-1].strip(),callback)+'*'
+    if s in scalars: return 'byte' if callback and s=='bool' else scalars[s]
+    if s in records:return s
+    if s in enums:return 'int'
+    raise ValueError('Unmapped C type: '+s)
+def parameters(n): return [(c['name'], c['type']['qualType']) for c in n.get('inner',[]) if c['kind']=='ParmVarDecl']
+def returntype(n): return cstype(n['type']['qualType'].split('(',1)[0].strip())
+def param_decl(name,ctype):
+    typ=cstype(ctype)
+    return ('[MarshalAs(UnmanagedType.U1)] ' if typ=='bool' else '')+typ+' '+ident(name)
+pre='// <auto-generated by scripts/generate-bindings.py; do not edit />\n'
+cs=[pre,'using System;','using System.Runtime.CompilerServices;','using System.Runtime.InteropServices;','#if IGSHARP_EXTERNAL_SDL','using SdlSharp.Native;','#endif','namespace SdlSharp.ImGui;','internal static unsafe partial class Native','{','    private const string ImGuiLib = "imgui_sharp";',f'    internal const uint AbiVersion = {abi_version};',f'    internal const string AbiSchemaHash = "{schema}";']
+mirrors={}
+for name,n in sorted(records.items()):
+    if name.startswith('SDL_'):cs.append('#if !IGSHARP_EXTERNAL_SDL')
+    fields=[x for x in n.get('inner',[]) if x['kind']=='FieldDecl']
+    if not fields:cs.append(f'    public struct {name} {{ }}')
+    else:
+        mirrors[name]=fields
+        cs+=['    [StructLayout(LayoutKind.Sequential)]',f'    public struct {name}','    {']
+        arrays=[]
+        for f in fields:
+            fname=fieldname(f['name']);typ=f['type']['qualType'];arr=re.match(r'(.*)\[(\d+)\]$',typ)
+            if arr:
+                elem,count=arr.groups();typ=f'{name}_{fname}Array';arrays.append((typ,cstype(elem),count))
+            else:typ=cstype(typ)
+            cs.append(f'        public {typ} {fname};')
+        if name in ('IGSharp_Vec2','IGSharp_Vec4'):
+            letters='xy' if name.endswith('2') else 'xyzw'
+            cs.append(f'        public {name}('+', '.join('float '+x for x in letters)+') { '+' '.join(f'{x.upper()} = {x};' for x in letters)+' }')
+        if name=='IGSharp_TextureRef':
+            cs+=['        public IGSharp_TextureRef(ulong id) { ID = id; Data = null; }','        public IGSharp_TextureRef(IGSharp_TextureData* data) { ID = 0; Data = data; }']
+        cs.append('    }')
+        for typ,elem,count in arrays:cs.extend([f'    [InlineArray({count})]',f'    public struct {typ} {{ private {elem} _element0; }}'])
+    if name.startswith('SDL_'):cs.append('#endif')
+for n in functions:
+    name=n['name'];ret=returntype(n)
+    cs += ['',f'    [LibraryImport(ImGuiLib, EntryPoint = "{name}")]', '    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]']
+    if ret=='bool':cs.append('    [return: MarshalAs(UnmanagedType.U1)]')
+    cs.append(f'    public static partial {ret} {name}('+', '.join(param_decl(k,t) for k,t in parameters(n))+');')
+cs.append('}')
+# Span overloads are deliberately separate from the raw ABI. Bounded ranges infer
+# their byte count; C strings must include a terminator (default span means NULL).
+utf=[pre,'using System;','namespace SdlSharp.ImGui;','internal static unsafe partial class Native','{',
+     '    private static void RequireTerminator(ReadOnlySpan<byte> text, string name)',
+     '    { if (!text.IsEmpty && text[^1] != 0) throw new ArgumentException("UTF-8 C strings must include a terminating NUL.", name); }']
+for n in functions:
+    params=parameters(n); strings=[k for k,t in params if t=='const char *']
+    if not strings:continue
+    lengths={k: k.removesuffix('_begin')+'_length' for k in strings}
+    lengths={k:v for k,v in lengths.items() if any(n==v and t=='size_t' for n,t in params)}
+    decls=[];call=[]
+    for k,t in params:
+        if k in lengths.values():continue
+        if k in strings:
+            decls.append('ReadOnlySpan<byte> '+ident(k));call.append('_'+k)
+            if k in lengths:call.append('(nuint)'+ident(k)+'.Length')
+        else:decls.append(cstype(t)+' '+ident(k));call.append(ident(k))
+    ret=returntype(n)
+    utf.append(f'    public static {ret} {n["name"]}('+', '.join(decls)+')\n    {')
+    for k in strings:
+        if k not in lengths:utf.append(f'        RequireTerminator({ident(k)}, nameof({ident(k)}));')
+    for k in strings:utf.append(f'        fixed (byte* _{k} = {ident(k)})')
+    utf.append('        { '+('return ' if ret!='void' else '')+n['name']+'('+', '.join(call)+'); }')
+    utf.append('    }')
+utf.append('}')
+# Runtime field offsets use unsafe addresses, not Marshal.OffsetOf: bool fields
+# in these pointer-only structs have the native one-byte representation.
+validation=[pre,'using System;','using System.Runtime.InteropServices;','namespace SdlSharp.ImGui;','internal static unsafe partial class Native','{','    public static void ValidateAbi()','    {',
+ '        if (IGSharp_GetAbiVersion() != AbiVersion || Marshal.PtrToStringUTF8((nint)IGSharp_GetAbiSchemaHash()) != AbiSchemaHash)',
+ '            throw new BadImageFormatException("imgui_sharp ABI version/schema does not match the generated bindings.");']
+probes=[pre,'#include <cstring>',f'uint32_t IGSHARP_CALL IGSharp_GetAbiVersion(void) {{ return IGSHARP_ABI_VERSION; }}',f'const char* IGSHARP_CALL IGSharp_GetAbiSchemaHash(void) {{ return "{schema}"; }}']
+for name,fields in sorted(mirrors.items()):
+    validation.extend([f'        {name} value_{name} = default;',f'        Align_{name} align_{name} = default;',f'        CheckLayout(IGSharp_GetStructSize("{name}\\0"u8), (nuint)sizeof({name}), "{name}.size");',f'        CheckLayout(IGSharp_GetStructAlignment("{name}\\0"u8), (nuint)((byte*)&align_{name}.Value - (byte*)&align_{name}), "{name}.alignment");'])
+    for f in fields:
+        field=f['name'];validation.append(f'        CheckLayout(IGSharp_GetFieldOffset("{name}\\0"u8, "{field}\\0"u8), (nuint)((byte*)&value_{name}.{fieldname(field)} - (byte*)&value_{name}), "{name}.{field}");')
+validation+=['    }','    private static void CheckLayout(nuint native, nuint managed, string field)','    { if (native != managed) throw new BadImageFormatException($"imgui_sharp layout mismatch: {field}, native={native}, managed={managed}"); }']
+for name in sorted(mirrors):validation.append(f'    private struct Align_{name} {{ public byte Prefix; public {name} Value; }}')
+validation.append('}')
+for func,op in [('GetStructSize','sizeof'),('GetStructAlignment','alignof')]:
+    probes.append(f'size_t IGSHARP_CALL IGSharp_{func}(const char* type_name)\n{{\n    if (!type_name) return SIZE_MAX;')
+    for name in sorted(mirrors):probes.append(f'    if (strcmp(type_name, "{name}") == 0) return {op}({name});')
+    probes.append('    return SIZE_MAX;\n}')
+probes.append('size_t IGSHARP_CALL IGSharp_GetFieldOffset(const char* type_name, const char* field_name)\n{\n    if (!type_name || !field_name) return SIZE_MAX;')
+for name,fields in sorted(mirrors.items()):
+    probes.append(f'    if (strcmp(type_name, "{name}") == 0)\n    {{')
+    for f in fields:probes.append(f'        if (strcmp(field_name, "{f["name"]}") == 0) return offsetof({name}, {f["name"]});')
+    probes.append('        return SIZE_MAX;\n    }')
+probes.append('    return SIZE_MAX;\n}')
+# Enums are public C# types, generated with explicit values on every member.
+enumcs=[pre,'using System;','namespace SdlSharp.ImGui;']
+def constant(n):
+    if n.get('kind')=='ConstantExpr' and 'value' in n:return int(n['value'])
+    for ch in n.get('inner',[]):
+        v=constant(ch)
+        if v is not None:return v
+for name,n in sorted(enums.items()):
+    managed=name.removeprefix('IGSharp_')
+    if 'Flags' in managed or managed=='Mod':enumcs.append('[Flags]')
+    enumcs.extend([f'public enum {managed} : int','{']);prev=-1
+    for f in n.get('inner',[]):
+        if f['kind']!='EnumConstantDecl':continue
+        val=constant(f);prev=prev+1 if val is None else val
+        member=f['name'].removeprefix(name+'_')
+        if name == 'IGSharp_Key' and member.startswith('IGSharp_Mod_'): member = 'Mod'+member.removeprefix('IGSharp_Mod_')
+        if member[0].isdigit():member='D'+member
+        enumcs.append(f'    {ident(member)} = unchecked((int){prev}),')
+    enumcs.append('}')
+files={args.output/'Native.cs':cs,args.output/'Native.Utf8.cs':utf,args.output/'Native.Layouts.cs':validation,args.output/'Enums.cs':enumcs,ROOT/'src/imgui_sharp_abi.inc':probes}
+changed=[]
+for path,lines in files.items():
+    text='\n'.join(lines)+'\n'
+    if not path.exists() or path.read_text()!=text:
+        changed.append(str(path))
+        if not args.check:path.parent.mkdir(parents=True,exist_ok=True);path.write_text(text)
+if args.check and changed:sys.exit('Generated files are stale: '+', '.join(changed))
+print(f'{len(functions)} imports, {len(mirrors)} structs, {len(enums)} enums; '+('verified' if args.check else 'generated'))

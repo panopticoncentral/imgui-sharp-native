@@ -31,6 +31,15 @@ jobs:
         with:
           submodules: recursive
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Verify generated interop contract
+        run: |
+          python scripts/generate-bindings.py --check
+          python scripts/check-api-coverage.py
+
       - name: Fetch SDL3
         shell: pwsh
         run: ./scripts/fetch-sdl3.ps1
@@ -49,6 +58,18 @@ jobs:
       - name: Run regression tests
         if: matrix.arch != 'ARM64'
         run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Publish P/Invoke tests for target architecture
+        run: dotnet publish tests/interop/PInvokeTests.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o build/pinvoke
+
+      - name: Run P/Invoke tests against the shared library
+        if: matrix.arch != 'ARM64'
+        shell: pwsh
+        run: |
+          $native = (Resolve-Path build/Release/imgui_sharp.dll).Path
+          $font = (Resolve-Path third_party/imgui/misc/fonts/ProggyClean.ttf).Path
+          & build/pinvoke/PInvokeTests.exe $native $font
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify exports
         shell: pwsh
@@ -95,6 +116,15 @@ jobs:
         with:
           submodules: recursive
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Verify generated interop contract
+        run: |
+          python scripts/generate-bindings.py --check
+          python scripts/check-api-coverage.py
+
       - name: Fetch SDL3
         run: ./scripts/fetch-sdl3.sh
 
@@ -114,6 +144,17 @@ jobs:
             ctest --test-dir build -C Release --output-on-failure
           else
             echo "Tests compiled for ${{ matrix.arch }}; execution requires a matching host."
+          fi
+
+      - name: Publish P/Invoke tests for target architecture
+        run: dotnet publish tests/interop/PInvokeTests.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o build/pinvoke
+
+      - name: Run P/Invoke tests on matching host architecture
+        run: |
+          if [ "$(uname -m)" = "${{ matrix.arch }}" ]; then
+            build/pinvoke/PInvokeTests "$PWD/build/libimgui_sharp.dylib" "$PWD/third_party/imgui/misc/fonts/ProggyClean.ttf"
+          else
+            echo "P/Invoke tests published for ${{ matrix.arch }}; execution requires a matching host."
           fi
 
       - name: Verify exports

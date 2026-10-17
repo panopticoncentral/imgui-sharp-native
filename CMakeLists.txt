@@ -69,7 +69,9 @@ target_compile_definitions(imgui_sharp PRIVATE
 )
 
 # Hide all symbols by default, only export our C wrapper functions
-if(NOT MSVC)
+if(MSVC)
+    target_compile_options(imgui_sharp PRIVATE /Gd)
+else()
     target_compile_options(imgui_sharp PRIVATE -fvisibility=hidden)
 endif()
 
@@ -84,7 +86,8 @@ if(APPLE)
     )
     add_custom_command(TARGET imgui_sharp POST_BUILD
         COMMAND install_name_tool -change @rpath/libSDL3.0.dylib @loader_path/libSDL3.dylib $<TARGET_FILE:imgui_sharp>
-        COMMENT "Rewriting SDL3 dependency to @loader_path"
+        COMMAND codesign --force --sign - $<TARGET_FILE:imgui_sharp>
+        COMMENT "Rewriting SDL3 dependency and signing the standalone dylib"
     )
 endif()
 
@@ -99,4 +102,20 @@ option(IMGUI_SHARP_BUILD_TESTS "Build wrapper regression tests" OFF)
 if(IMGUI_SHARP_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+# Stage the actual SDL dependency for shared-library integration tests. The redist
+# still packages only imgui_sharp; applications obtain SDL from SdlSharp.Redist.
+if(IMGUI_SHARP_BUILD_TESTS)
+    if(APPLE)
+        set(IMGUI_SHARP_SDL_NAME libSDL3.dylib)
+    elseif(WIN32)
+        set(IMGUI_SHARP_SDL_NAME SDL3.dll)
+    else()
+        set(IMGUI_SHARP_SDL_NAME libSDL3.so.0)
+    endif()
+    add_custom_command(TARGET imgui_sharp POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:SDL3::SDL3-shared>
+            $<TARGET_FILE_DIR:imgui_sharp>/${IMGUI_SHARP_SDL_NAME})
 endif()

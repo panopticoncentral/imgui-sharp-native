@@ -50,7 +50,7 @@ if [ ! -d "$STAGE_DIR" ]; then
     mkdir -p "$STAGE_DIR/include/SDL3"
     cp -R "$FW/Versions/A/Headers/"* "$STAGE_DIR/include/SDL3/"
     cp "$FW/Versions/A/SDL3" "$STAGE_DIR/lib/libSDL3.dylib"
-    install_name_tool -id "@rpath/libSDL3.0.dylib" "$STAGE_DIR/lib/libSDL3.dylib" 2>/dev/null || true
+    install_name_tool -id "@rpath/libSDL3.0.dylib" "$STAGE_DIR/lib/libSDL3.dylib"
 
     # Emit a minimal SDL3Config.cmake that exposes SDL3::SDL3 as an imported
     # shared library — matching what the VC zip's config does.
@@ -72,6 +72,13 @@ set_target_properties(SDL3::SDL3 PROPERTIES
 set(SDL3_FOUND TRUE)
 EOF
 fi
+
+# Extracting a framework executable and changing its install name invalidates its
+# signature. Re-sign the standalone development dylib, including cached stages.
+if ! codesign --verify "$STAGE_DIR/lib/libSDL3.dylib" 2>/dev/null; then
+    codesign --force --sign - "$STAGE_DIR/lib/libSDL3.dylib"
+fi
+codesign --verify "$STAGE_DIR/lib/libSDL3.dylib"
 
 SDL3_ROOT="$(cd "$STAGE_DIR" && pwd)"
 echo "SDL3_ROOT=$SDL3_ROOT"

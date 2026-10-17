@@ -151,6 +151,7 @@ COL_VAL(ScrollbarGrab);
 COL_VAL(ScrollbarGrabHovered);
 COL_VAL(ScrollbarGrabActive);
 COL_VAL(CheckMark);
+COL_VAL(CheckboxSelectedBg);
 COL_VAL(SliderGrab);
 COL_VAL(SliderGrabActive);
 COL_VAL(Button);
@@ -257,16 +258,20 @@ IO_OFFSET(ConfigMacOSXBehaviors);
 IO_OFFSET(ConfigInputTrickleEventQueue);
 IO_OFFSET(ConfigInputTextCursorBlink);
 IO_OFFSET(ConfigInputTextEnterKeepActive);
+IO_OFFSET(ConfigColorEditFlags);
 IO_OFFSET(ConfigDragClickToInputText);
 IO_OFFSET(ConfigWindowsResizeFromEdges);
 IO_OFFSET(ConfigWindowsMoveFromTitleBarOnly);
 IO_OFFSET(ConfigWindowsCopyContentsWithCtrlC);
 IO_OFFSET(ConfigScrollbarScrollByPage);
+IO_OFFSET(ConfigIniSettingsSaveLastUsedDate);
+IO_OFFSET(ConfigIniSettingsAutoDiscardMonths);
 IO_OFFSET(ConfigMemoryCompactTimer);
 
 // Inputs behaviors
 IO_OFFSET(MouseDoubleClickTime);
 IO_OFFSET(MouseDoubleClickMaxDist);
+IO_OFFSET(MouseSingleClickDelay);
 IO_OFFSET(MouseDragThreshold);
 IO_OFFSET(KeyRepeatDelay);
 IO_OFFSET(KeyRepeatRate);
@@ -281,6 +286,7 @@ IO_OFFSET(ConfigDebugHighlightIdConflicts);
 IO_OFFSET(ConfigDebugHighlightIdConflictsShowItemPicker);
 IO_OFFSET(ConfigDebugBeginReturnValueOnce);
 IO_OFFSET(ConfigDebugBeginReturnValueLoop);
+IO_OFFSET(ConfigDebugDrawListDefaultsToStrokeLegacy);
 IO_OFFSET(ConfigDebugIgnoreFocusLoss);
 IO_OFFSET(ConfigDebugIniSettings);
 
@@ -407,6 +413,8 @@ ST_OFFSET(TableAngledHeadersTextAlign);
 ST_OFFSET(TreeLinesFlags);
 ST_OFFSET(TreeLinesSize);
 ST_OFFSET(TreeLinesRounding);
+ST_OFFSET(MenuItemRounding);
+ST_OFFSET(SelectableRounding);
 ST_OFFSET(DragDropTargetRounding);
 ST_OFFSET(DragDropTargetBorderSize);
 ST_OFFSET(DragDropTargetPadding);
@@ -414,6 +422,7 @@ ST_OFFSET(ColorMarkerSize);
 ST_OFFSET(ColorButtonPosition);
 ST_OFFSET(ButtonTextAlign);
 ST_OFFSET(SelectableTextAlign);
+ST_OFFSET(InputTextCursorSize);
 ST_OFFSET(SeparatorSize);
 ST_OFFSET(SeparatorTextBorderSize);
 ST_OFFSET(SeparatorTextAlign);
@@ -422,9 +431,9 @@ ST_OFFSET(DisplayWindowPadding);
 ST_OFFSET(DisplaySafeAreaPadding);
 ST_OFFSET(MouseCursorScale);
 ST_OFFSET(AntiAliasedLines);
-ST_OFFSET(AntiAliasedLinesUseTex);
+ST_OFFSET(AntiAliasedLineEnds);
 ST_OFFSET(AntiAliasedFill);
-ST_OFFSET(CurveTessellationTol);
+ST_OFFSET(CurveTessellationMaxError);
 ST_OFFSET(CircleTessellationMaxError);
 ST_OFFSET(Colors);
 ST_OFFSET(HoverStationaryDelay);
@@ -490,6 +499,10 @@ ITEMFLAGS_VAL(ButtonRepeat);
 ITEMFLAGS_VAL(AutoClosePopups);
 ITEMFLAGS_VAL(AllowDuplicateId);
 ITEMFLAGS_VAL(Disabled);
+ITEMFLAGS_VAL(LiveEditOnInputText);
+ITEMFLAGS_VAL(LiveEditOnInputScalar);
+ITEMFLAGS_VAL(LiveEditOnInput);
+ITEMFLAGS_VAL(MixedValue);
 #undef ITEMFLAGS_VAL
 
 #define ITF_VAL(F) static_assert((int)IGSharp_InputTextFlags_##F == (int)ImGuiInputTextFlags_##F, "IGSharp_InputTextFlags_" #F " value drift")
@@ -722,6 +735,9 @@ STYLEVAR_VAL(TableAngledHeadersAngle);
 STYLEVAR_VAL(TableAngledHeadersTextAlign);
 STYLEVAR_VAL(TreeLinesSize);
 STYLEVAR_VAL(TreeLinesRounding);
+STYLEVAR_VAL(MenuItemRounding);
+STYLEVAR_VAL(SelectableRounding);
+STYLEVAR_VAL(DragDropTargetRounding);
 STYLEVAR_VAL(ButtonTextAlign);
 STYLEVAR_VAL(SelectableTextAlign);
 STYLEVAR_VAL(SeparatorSize);
@@ -756,6 +772,7 @@ CEF_VAL(Uint8);
 CEF_VAL(Float);
 CEF_VAL(PickerHueBar);
 CEF_VAL(PickerHueWheel);
+CEF_VAL(PickerNoRotate);
 CEF_VAL(InputRGB);
 CEF_VAL(InputHSV);
 CEF_VAL(DefaultOptions_);
@@ -983,29 +1000,40 @@ static_assert((int)IGSharp_SelectionRequestType_SetRange == (int)ImGuiSelectionR
 // ImDrawFlags_
 #define DRAWFLAGS_VAL(F) static_assert((int)IGSharp_DrawFlags_##F == (int)ImDrawFlags_##F, "IGSharp_DrawFlags_" #F " value drift")
 DRAWFLAGS_VAL(None);
+DRAWFLAGS_VAL(RoundTopLeft);
+DRAWFLAGS_VAL(RoundTopRight);
+DRAWFLAGS_VAL(RoundBottomLeft);
+DRAWFLAGS_VAL(RoundBottomRight);
+DRAWFLAGS_VAL(RoundNone);
+DRAWFLAGS_VAL(RoundAll);
+DRAWFLAGS_VAL(RoundTop);
+DRAWFLAGS_VAL(RoundBottom);
+DRAWFLAGS_VAL(RoundLeft);
+DRAWFLAGS_VAL(RoundRight);
 DRAWFLAGS_VAL(Closed);
-DRAWFLAGS_VAL(RoundCornersTopLeft);
-DRAWFLAGS_VAL(RoundCornersTopRight);
-DRAWFLAGS_VAL(RoundCornersBottomLeft);
-DRAWFLAGS_VAL(RoundCornersBottomRight);
-DRAWFLAGS_VAL(RoundCornersNone);
-DRAWFLAGS_VAL(RoundCornersTop);
-DRAWFLAGS_VAL(RoundCornersBottom);
-DRAWFLAGS_VAL(RoundCornersLeft);
-DRAWFLAGS_VAL(RoundCornersRight);
-DRAWFLAGS_VAL(RoundCornersAll);
-DRAWFLAGS_VAL(RoundCornersDefault_);
-DRAWFLAGS_VAL(RoundCornersMask_);
+DRAWFLAGS_VAL(JoinMiter);
+DRAWFLAGS_VAL(CapSquare);
+DRAWFLAGS_VAL(AAFill);
+DRAWFLAGS_VAL(AALines);
+DRAWFLAGS_VAL(AALineEnds);
+DRAWFLAGS_VAL(StrokeInside);
+DRAWFLAGS_VAL(StrokeCenter);
+DRAWFLAGS_VAL(StrokeCenterBiased);
+DRAWFLAGS_VAL(StrokeOutside);
+DRAWFLAGS_VAL(StrokeLegacy);
+DRAWFLAGS_VAL(TextNoPixelSnap);
+DRAWFLAGS_VAL(UseTexForRoundCorners);
+DRAWFLAGS_VAL(UseVtxOffset);
+DRAWFLAGS_VAL(AllowTexForRoundCorners_);
+DRAWFLAGS_VAL(RoundMask_);
+DRAWFLAGS_VAL(AllowInPushScope_);
+DRAWFLAGS_VAL(AllowInFrameScope_);
+DRAWFLAGS_VAL(StrokeMask_);
+DRAWFLAGS_VAL(InvalidMask_);
 #undef DRAWFLAGS_VAL
 
+
 // ImDrawListFlags_
-#define DRAWLISTFLAGS_VAL(F) static_assert((int)IGSharp_DrawListFlags_##F == (int)ImDrawListFlags_##F, "IGSharp_DrawListFlags_" #F " value drift")
-DRAWLISTFLAGS_VAL(None);
-DRAWLISTFLAGS_VAL(AntiAliasedLines);
-DRAWLISTFLAGS_VAL(AntiAliasedLinesUseTex);
-DRAWLISTFLAGS_VAL(AntiAliasedFill);
-DRAWLISTFLAGS_VAL(AllowVtxOffset);
-#undef DRAWLISTFLAGS_VAL
 
 // ImDrawVert
 #ifndef IMGUI_OVERRIDE_DRAWVERT_STRUCT_LAYOUT
@@ -1017,8 +1045,7 @@ static_assert(offsetof(IGSharp_DrawVert, col) == offsetof(ImDrawVert, col), "IGS
 
 // ImDrawIdx: the wrapper bakes in 16-bit indices (PrimWriteIdx/GetIdxBufferData document unsigned short).
 static_assert(sizeof(ImDrawIdx) == sizeof(unsigned short), "ImDrawIdx is not 16-bit; the C wrapper assumes unsigned short index buffers");
-// (ImDrawCallback_ResetRenderState == (ImDrawCallback)-8 cannot be static_assert'd: a function-pointer
-//  cast is not a constant expression. IGSHARP_DRAWCALLBACK_RESETRENDERSTATE mirrors the -8 value by hand.)
+// The legacy reset sentinel is resolved by IGSharp_DrawList_AddCallback at runtime.
 
 // ImTextureFormat
 #define TEXFMT_VAL(F) static_assert((int)IGSharp_TextureFormat_##F == (int)ImTextureFormat_##F, "IGSharp_TextureFormat_" #F " value drift")
@@ -1052,6 +1079,7 @@ FONTATLASFLAGS_VAL(None);
 FONTATLASFLAGS_VAL(NoPowerOfTwoHeight);
 FONTATLASFLAGS_VAL(NoMouseCursors);
 FONTATLASFLAGS_VAL(NoBakedLines);
+FONTATLASFLAGS_VAL(NoBakedRoundCorners);
 #undef FONTATLASFLAGS_VAL
 
 // ImFontFlags_
@@ -1103,3 +1131,6 @@ static_assert(IGSHARP_COL32_BLACK_TRANS == IM_COL32_BLACK_TRANS, "IGSHARP_COL32_
 #ifdef __GNUC__
 #pragma GCC diagnostic pop
 #endif
+
+static_assert(sizeof(bool) == 1, "C ABI bool must be one byte");
+static_assert(sizeof(int) == 4, "ImGui int must be 32 bits");

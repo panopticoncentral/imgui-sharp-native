@@ -6,15 +6,14 @@ Used by `SdlSharp.ImGui` in the `../sdl-sharp/` project.
 ## Done ✅
 
 - CMake build system (imgui core + SDL3 backends + C wrapper → single shared lib)
-- Full master-branch public API coverage (866 exported functions) — the
+- Master-branch namespace API coverage and public helpers (923 exported functions) — the
   everyday widget surface plus all previously-skipped categories: logging,
   ini settings serialization, clipboard/IME/allocator override setters,
   debug and error-recovery tools, font introspection, and the
   `ImGuiStorage` / `ImGuiTextFilter` / `ImGuiTextBuffer` helpers. See README
   for helper and backend exclusions in addition to variadic/`V`-suffix
-  overloads and docking/multi-viewport. NOTE: the C# consumer (`SdlSharp.ImGui`)
-  must add matching
-  `[StructLayout]` mirrors and P/Invoke declarations for this new surface.
+  overloads and docking/multi-viewport. The C# consumer (`SdlSharp.ImGui`) uses
+  the generated mirrors, enums and P/Invoke declarations for this surface.
 - DrawList API (primitives, path builder, images, clipping)
 - Misc utilities (CalcTextSize, GetColorU32, ColorConvert*, key/mouse queries, viewport)
 - Font loading (TTF from file, memory, compressed memory; PushFont/PopFont; font default)
@@ -44,15 +43,21 @@ Used by `SdlSharp.ImGui` in the `../sdl-sharp/` project.
 
 ### Review follow-up
 - [x] Add managed declarations for `IGSharp_DrawList_ResetForNewFrame` and
-  `IGSharp_ImplSDLGPU3_RenderDrawDataWithPipeline` in the local `SdlSharp.ImGui`
+  `IGSharp_ImplSDLGPU3_RenderDrawData` in the local `SdlSharp.ImGui`
   checkout, with owned draw-list API and headless integration test.
-- [ ] Update the managed native-package reference when publishing the new exports.
+- [x] Update the managed native-package reference to 0.4.0-preview.1 (publish pending).
 
 ### Maintenance
-- [ ] Track Dear ImGui version updates (currently pinned to v1.92.7 via submodule)
+- [x] Update Dear ImGui from v1.92.7 to v1.93.0, including layout/enum changes,
+  drawing flags and overloads, standard renderer callbacks, popup/key-owner
+  returns, text-filter helpers, font remapping and missing SDL3/SDL_GPU APIs.
+- [ ] Track future Dear ImGui releases (currently pinned to v1.93.0 via submodule).
+- [x] Update the separate managed consumer for redist 0.4.0: regenerate both
+  headers' declarations/enums, update IO/Style mirrors and callback handling,
+  then update the native-package reference before publishing.
 - [x] Coordinate `SdlSharp.ImGui` update for the IGSharp_IO / IGSharp_Style
   refactor — done: the C# side now declares layout-matching mirrors, validated
-  at startup via `IGSharp_ValidateLayouts`, and regenerates its P/Invoke layer
+  at startup via generated `Native.ValidateAbi()`, and regenerates its P/Invoke layer
   from this header with `sdl-sharp/scripts/gen-imgui-native.py`.
 
 ### Requested from C# consumer (`sdl-sharp/SdlSharp.ImGui`)
@@ -87,3 +92,13 @@ Resolved without an export change:
 - **`GetCurrentContext` / `SetCurrentContext(NULL)`** — passing `NULL` to
   `IGSharp_SetCurrentContext` is supported (it just clears the implicit `GImGui` pointer);
   no UB. Safe for managed code to detach contexts temporarily.
+
+## Alpha interop contract
+
+- ABI 1 removes compatibility overloads and uses explicit text lengths, texture
+  references, ownership modes, and typed texture collections.
+- C# imports, mirrors, enums, and field-level ABI probes are generated from both
+  headers. CI checks generation and upstream namespace/enum coverage.
+- Shared-library .NET tests cover exports, layouts, callbacks, text slices, object
+  lifetimes, deferred texture IDs, and font ownership.
+- Runtime testing of win-arm64 and osx-x64 still requires matching CI hosts.

@@ -2,6 +2,7 @@
 #include "imgui.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 static void Check(bool ok, const char* message)
 {
@@ -11,10 +12,154 @@ static void Check(bool ok, const char* message)
 static void DrawLine(IGSharp_DrawList* list)
 {
     IGSharp_DrawList_PushClipRectFullScreen(list);
-    IGSharp_DrawList_PushTexture(list, 1);
-    IGSharp_DrawList_AddLine(list, {0, 0}, {100, 100}, 0xffffffffu, 1);
+    IGSharp_DrawList_PushTexture(list, {1, nullptr});
+    IGSharp_DrawList_AddLine(list, {0, 0}, {100, 100}, 0xffffffffu, 1, 0);
     Check(IGSharp_DrawList_GetVtxBufferSize(list) > 0, "Line generated no vertices");
     Check(IGSharp_DrawList_GetIdxBufferSize(list) > 0, "Line generated no indices");
+}
+
+
+static void ResetCallback(const ImDrawList*, const ImDrawCmd*) {}
+static void LinearCallback(const ImDrawList*, const ImDrawCmd*) {}
+static void NearestCallback(const ImDrawList*, const ImDrawCmd*) {}
+
+static void CheckGeometry(ImDrawList* actual, ImDrawList* expected)
+{
+    Check(actual->VtxBuffer.Size == expected->VtxBuffer.Size, "Drawing upgrade: wrong vertex count");
+    Check(actual->IdxBuffer.Size == expected->IdxBuffer.Size, "Drawing upgrade: wrong index count");
+    Check(actual->VtxBuffer.Size > 0, "Drawing upgrade: no geometry");
+    Check(std::memcmp(actual->VtxBuffer.Data, expected->VtxBuffer.Data,
+        actual->VtxBuffer.Size * sizeof(ImDrawVert)) == 0, "Drawing upgrade: vertex/flag mismatch");
+    Check(std::memcmp(actual->IdxBuffer.Data, expected->IdxBuffer.Data,
+        actual->IdxBuffer.Size * sizeof(ImDrawIdx)) == 0, "Drawing upgrade: index mismatch");
+}
+
+static void CheckDrawingUpgrade()
+{
+    auto actual = IGSharp_DrawList_Create(IGSharp_GetDrawListSharedData());
+    ImDrawList expected(ImGui::GetDrawListSharedData());
+    expected._ResetForNewFrame();
+    expected._SetPixelDensity(2.0f);
+    Check(actual->_FringeScale == 0.5f && actual->_InvFringeScale == 2.0f,
+        "Standalone list did not inherit Retina pixel density");
+    IGSharp_DrawList_ResetForNewFrame(actual);
+    Check(actual->_FringeScale == 0.5f, "Reset lost Retina pixel density");
+    IGSharp_DrawList_SetPixelDensity(actual, 1.0f);
+    Check(actual->_FringeScale == 1.0f, "Custom pixel density was ignored");
+    IGSharp_DrawList_SetPixelDensity(actual, 2.0f);
+    IGSharp_DrawList_PushClipRectFullScreen(actual);
+    IGSharp_DrawList_PushTexture(actual, {1, nullptr});
+    expected.PushClipRectFullScreen();
+    expected.PushTexture((ImTextureID)1);
+    const int original_flags = IGSharp_DrawList_GetFlags(actual);
+    IGSharp_DrawList_PushDrawFlag(actual, IGSharp_DrawFlags_AALineEnds, true);
+    Check((IGSharp_DrawList_GetFlags(actual) & IGSharp_DrawFlags_AALineEnds) != 0, "PushDrawFlag ignored flag");
+    IGSharp_DrawList_PushDrawFlag(actual, IGSharp_DrawFlags_AALines, false);
+    Check((IGSharp_DrawList_GetFlags(actual) & IGSharp_DrawFlags_AALines) == 0, "PushDrawFlag could not disable flag");
+    IGSharp_DrawList_PopDrawFlag(actual);
+    IGSharp_DrawList_PopDrawFlag(actual);
+    Check(IGSharp_DrawList_GetFlags(actual) == original_flags, "PopDrawFlag lost original flags");
+
+    const IGSharp_Vec2 a = {10, 10}, b = {80, 15}, d = {15, 90}, e = {85, 85};
+    const ImVec2 ia(a.x,a.y), ib(b.x,b.y), id(d.x,d.y), ie(e.x,e.y);
+    const unsigned int col = 0xffabcdef;
+    const int flags = IGSharp_DrawFlags_StrokeOutside | IGSharp_DrawFlags_AALineEnds;
+    IGSharp_DrawList_AddLine(actual, a, b, col, 4.5f, flags);
+    expected.AddLine(ia, ib, col, 4.5f, flags);
+    CheckGeometry(actual, &expected);
+    IGSharp_DrawList_AddLineH(actual, 10, 80, 20, col, 3, flags);
+    expected.AddLineH(10, 80, 20, col, 3, flags);
+    IGSharp_DrawList_AddLineV(actual, 30, 10, 90, col, 3, flags);
+    expected.AddLineV(30, 10, 90, col, 3, flags);
+    CheckGeometry(actual, &expected);
+    // Native signature follows the upstream thickness/flags order.
+    IGSharp_DrawList_AddRect(actual, a, e, col, 0, 3.5f, flags);
+    expected.AddRect(ia, ie, col, 0, 3.5f, flags);
+    CheckGeometry(actual, &expected);
+    IGSharp_DrawList_AddQuad(actual, a, b, e, d, col, 3.5f, flags);
+    expected.AddQuad(ia, ib, ie, id, col, 3.5f, flags);
+    IGSharp_DrawList_AddTriangle(actual, a, b, d, col, 3.5f, flags);
+    expected.AddTriangle(ia, ib, id, col, 3.5f, flags);
+    IGSharp_DrawList_AddCircle(actual, a, 10, col, 16, 3.5f, flags);
+    expected.AddCircle(ia, 10, col, 16, 3.5f, flags);
+    IGSharp_DrawList_AddNgon(actual, a, 10, col, 6, 3.5f, flags);
+    expected.AddNgon(ia, 10, col, 6, 3.5f, flags);
+    IGSharp_DrawList_AddEllipse(actual, a, b, col, 0.25f, 16, 3.5f, flags);
+    expected.AddEllipse(ia, ib, col, 0.25f, 16, 3.5f, flags);
+    CheckGeometry(actual, &expected);
+    IGSharp_DrawList_AddBezierCubic(actual, a, b, d, e, col, 3.5f, 8, flags);
+    expected.AddBezierCubic(ia, ib, id, ie, col, 3.5f, 8, flags);
+    IGSharp_DrawList_AddBezierQuadratic(actual, a, b, d, col, 3.5f, 8, flags);
+    expected.AddBezierQuadratic(ia, ib, id, col, 3.5f, 8, flags);
+    const IGSharp_Vec2 points[] = {a,b,e,d};
+    const ImVec2 ipoints[] = {ia,ib,ie,id};
+    IGSharp_DrawList_AddPolyline(actual, points, 4, col, 3.5f, flags | IGSharp_DrawFlags_Closed);
+    expected.AddPolyline(ipoints, 4, col, 3.5f, flags | ImDrawFlags_Closed);
+    CheckGeometry(actual, &expected);
+    const int fill_flags = IGSharp_DrawFlags_JoinMiter;
+    IGSharp_DrawList_AddConvexPolyFilled(actual, points, 4, col, fill_flags);
+    expected.AddConvexPolyFilled(ipoints, 4, col, fill_flags);
+    for (int i = 0; i < 4; ++i)
+    {
+        IGSharp_DrawList_PathLineTo(actual, points[i]);
+        expected.PathLineTo(ipoints[i]);
+    }
+    IGSharp_DrawList_PathFillConvex(actual, col, fill_flags);
+    expected.PathFillConvex(col, fill_flags);
+    for (int i = 0; i < 4; ++i)
+    {
+        IGSharp_DrawList_PathLineTo(actual, points[i]);
+        expected.PathLineTo(ipoints[i]);
+    }
+    IGSharp_DrawList_PathStroke(actual, col, 3.5f, flags | IGSharp_DrawFlags_Closed);
+    expected.PathStroke(col, 3.5f, flags | ImDrawFlags_Closed);
+    CheckGeometry(actual, &expected);
+
+    auto sharp_pio = IGSharp_GetPlatformIO();
+    IGSharp_PlatformIO_SetDrawCallbackResetRenderState(sharp_pio, (IGSharp_DrawCallback)ResetCallback);
+    IGSharp_PlatformIO_SetDrawCallbackSetSamplerLinear(sharp_pio, (IGSharp_DrawCallback)LinearCallback);
+    IGSharp_PlatformIO_SetDrawCallbackSetSamplerNearest(sharp_pio, (IGSharp_DrawCallback)NearestCallback);
+    Check(IGSharp_PlatformIO_GetDrawCallbackResetRenderState(sharp_pio) == (IGSharp_DrawCallback)ResetCallback, "Reset callback missing");
+    Check(IGSharp_PlatformIO_GetDrawCallbackSetSamplerLinear(sharp_pio) == (IGSharp_DrawCallback)LinearCallback, "Linear callback missing");
+    Check(IGSharp_PlatformIO_GetDrawCallbackSetSamplerNearest(sharp_pio) == (IGSharp_DrawCallback)NearestCallback, "Nearest callback missing");
+    Check(IGSharp_PlatformIO_GetDrawCallbackSetSamplerFromTex(sharp_pio) == nullptr, "Unsupported callback should be NULL");
+    IGSharp_DrawList_AddCallback(actual, IGSharp_PlatformIO_GetDrawCallbackResetRenderState(sharp_pio), nullptr, 0);
+    Check(actual->CmdBuffer[actual->CmdBuffer.Size-2].UserCallback == ResetCallback,
+        "Backend reset callback was not preserved");
+    IGSharp_DrawList_Destroy(actual);
+}
+
+static void CheckWidgetUpgrade()
+{
+    auto pio = IGSharp_GetPlatformIO();
+    IGSharp_PlatformIO_SetPlatformSessionDate(pio, 20261017);
+    Check(IGSharp_PlatformIO_GetPlatformSessionDate(pio) == 20261017, "Session date roundtrip failed");
+    auto filter = IGSharp_TextFilter_Create("");
+    Check(IGSharp_TextFilter_GetInputBufSize(filter) == 256, "Wrong filter input capacity");
+    std::strcpy(IGSharp_TextFilter_GetInputBuf(filter), "apple -banana");
+    IGSharp_TextFilter_Build(filter);
+    Check(IGSharp_TextFilter_PassFilter(filter, "apple pie", 9), "Filter did not accept match");
+    Check(!IGSharp_TextFilter_PassFilter(filter, "apple banana", 12), "Filter did not exclude match");
+    IGSharp_Begin("Upgrade regression", nullptr, 0);
+    Check(IGSharp_OpenPopup("test", IGSharp_PopupFlags_NoReopen), "OpenPopup lost success return");
+    Check(!IGSharp_OpenPopup("test", IGSharp_PopupFlags_NoReopen), "OpenPopup lost blocked return");
+    Check(IGSharp_OpenPopupID(123, 0), "OpenPopupID lost success return");
+    Check(!IGSharp_OpenPopupOnItemClick("no-click", IGSharp_PopupFlags_MouseButtonRight), "OpenPopupOnItemClick ignored input state");
+    IGSharp_SetNextItemWidth(123.0f);
+    IGSharp_TextFilter_Draw(filter, "Filter");
+    IGSharp_TextFilter_DrawWithHint(filter, "New filter", "search");
+    IGSharp_Button("no input", {0,0});
+    Check(!IGSharp_SetItemKeyOwner(IGSharp_Key_A), "Unhovered item claimed a key");
+    Check(IGSharp_GetItemClickedCountWithSingleClickDelay(0, -1) == 0, "Unclicked item reported click");
+    IGSharp_End();
+    IGSharp_TextFilter_Destroy(filter);
+    auto one = IGSharp_SelectionBasicStorage_Create();
+    auto two = IGSharp_SelectionBasicStorage_Create();
+    IGSharp_SelectionBasicStorage_SetItemSelected(one, 42, true);
+    IGSharp_SelectionBasicStorage_Swap(one, two);
+    Check(!IGSharp_SelectionBasicStorage_Contains(one, 42) && IGSharp_SelectionBasicStorage_Contains(two, 42), "Selection swap failed");
+    IGSharp_SelectionBasicStorage_Destroy(one);
+    IGSharp_SelectionBasicStorage_Destroy(two);
 }
 
 int main()
@@ -25,11 +170,14 @@ int main()
     IGSharp_IO* io = IGSharp_GetIO();
     io->DisplaySize = {640, 480};
     io->IniFilename = nullptr;
+    io->DisplayFramebufferScale = {2, 2};
     io->BackendFlags |= IGSharp_BackendFlags_RendererHasTextures;
     IGSharp_NewFrame();
+    CheckDrawingUpgrade();
+    CheckWidgetUpgrade();
     IGSharp_DrawList* list = IGSharp_DrawList_Create(IGSharp_GetDrawListSharedData());
     Check(IGSharp_DrawList_GetCmdBufferSize(list) == 1, "New list has no initial command");
-    Check((IGSharp_DrawList_GetFlags(list) & IGSharp_DrawListFlags_AntiAliasedLines) != 0,
+    Check((IGSharp_DrawList_GetFlags(list) & IGSharp_DrawFlags_AALines) != 0,
         "New list did not inherit anti-aliasing settings");
     DrawLine(list);
     const int vertices = IGSharp_DrawList_GetVtxBufferSize(list);
@@ -51,10 +199,12 @@ int main()
     // Preserve support for an empty storage-only list without shared data.
     IGSharp_DrawList_Destroy(IGSharp_DrawList_Create(nullptr));
     IGSharp_EndFrame();
+    IGSharp_Render();
+    Check(IGSharp_DrawData_GetFrameCount(IGSharp_GetDrawData()) == IGSharp_GetFrameCount(), "Draw data frame count mismatch");
     IGSharp_DestroyContext(context);
 
-    IGSharp_FontGlyphRangesBuilder* builder = IGSharp_FontGlyphRangesBuilder_New();
-    IGSharp_FontGlyphRangesBuilder_AddText(builder, "AC", nullptr);
+    IGSharp_FontGlyphRangesBuilder* builder = IGSharp_FontGlyphRangesBuilder_Create();
+    IGSharp_FontGlyphRangesBuilder_AddText(builder, "AC", 2);
     const int count = IGSharp_FontGlyphRangesBuilder_BuildRanges(builder, nullptr, 0);
     Check(count == 5, "Wrong required glyph-range size");
     unsigned short short_buffer[4] = {0, 0, 0, 0xbeef};
@@ -71,5 +221,5 @@ int main()
     Check(IGSharp_FontGlyphRangesBuilder_GetBit(builder, 'A') &&
         !IGSharp_FontGlyphRangesBuilder_GetBit(builder, 'B') &&
         IGSharp_FontGlyphRangesBuilder_GetBit(builder, 'C'), "Range roundtrip failed");
-    IGSharp_FontGlyphRangesBuilder_Delete(builder);
+    IGSharp_FontGlyphRangesBuilder_Destroy(builder);
 }
