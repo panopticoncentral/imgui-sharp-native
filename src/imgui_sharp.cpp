@@ -1416,7 +1416,24 @@ void IGSHARP_CALL IGSharp_DrawList_AddCallback(IGSharp_DrawList* dl, IGSharp_Dra
 { DL(dl)->AddCallback((ImDrawCallback)callback, userdata, userdata_size); }
 
 void IGSHARP_CALL IGSharp_DrawList_AddDrawCmd(IGSharp_DrawList* dl)                        { DL(dl)->AddDrawCmd(); }
-IGSharp_DrawList* IGSHARP_CALL IGSharp_DrawList_CloneOutput(IGSharp_DrawList* dl)                      { return DL(dl)->CloneOutput(); }
+IGSharp_DrawList* IGSHARP_CALL IGSharp_DrawList_CloneOutput(IGSharp_DrawList* dl)
+{
+    ImDrawList* source = DL(dl);
+    ImDrawList* clone = source->CloneOutput();
+    // CloneOutput intentionally omits working state. Restore the completed-buffer
+    // invariants required by ImDrawData::AddDrawList without making it editable.
+    clone->_VtxWritePtr = clone->VtxBuffer.Data ? clone->VtxBuffer.Data + clone->VtxBuffer.Size : nullptr;
+    clone->_IdxWritePtr = clone->IdxBuffer.Data ? clone->IdxBuffer.Data + clone->IdxBuffer.Size : nullptr;
+    clone->_VtxCurrentIdx = source->_VtxCurrentIdx;
+    clone->_PopUnusedDrawCmd(); // Keep submission from mutating an immutable output clone.
+    // Copied callback payloads must belong to the clone, including when cloning
+    // before AddDrawList has resolved the source command's payload pointers.
+    clone->_CallbacksDataBuf = source->_CallbacksDataBuf;
+    for (ImDrawCmd& command : clone->CmdBuffer)
+        if (command.UserCallbackDataSize > 0 && command.UserCallbackDataOffset >= 0)
+            command.UserCallbackData = clone->_CallbacksDataBuf.Data + command.UserCallbackDataOffset;
+    return clone;
+}
 
 // Create/destroy a standalone ImDrawList (e.g. to own a CloneOutput result or build a custom list).
 

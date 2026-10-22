@@ -182,8 +182,21 @@ int main()
     DrawLine(list);
     const int vertices = IGSharp_DrawList_GetVtxBufferSize(list);
     const int indices = IGSharp_DrawList_GetIdxBufferSize(list);
+    int callback_payload = 42;
+    IGSharp_DrawList_AddCallback(list, (IGSharp_DrawCallback)ResetCallback, &callback_payload, sizeof(callback_payload));
     IGSharp_DrawList* clone = IGSharp_DrawList_CloneOutput(list);
     Check(IGSharp_DrawList_GetVtxBufferSize(clone) == vertices, "Clone lost geometry");
+    IGSharp_DrawCmd* copied_command = IGSharp_DrawList_GetCmd(clone, IGSharp_DrawList_GetCmdBufferSize(clone) - 1);
+    auto copied_payload = static_cast<int*>(IGSharp_DrawCmd_GetUserCallbackData(copied_command));
+    Check(copied_payload && *copied_payload == 42, "Clone lost copied callback payload");
+    auto submission = IGSharp_DrawData_Create();
+    IGSharp_DrawData_AddDrawList(submission, clone);
+    Check(IGSharp_DrawData_GetTotalVtxCount(submission) == vertices, "Clone could not be submitted");
+    IGSharp_DrawList_ResetForNewFrame(list);
+    callback_payload = 99;
+    IGSharp_DrawList_AddCallback(list, (IGSharp_DrawCallback)ResetCallback, &callback_payload, sizeof(callback_payload));
+    Check(*copied_payload == 42, "Clone callback payload aliases its source");
+    IGSharp_DrawData_Destroy(submission);
     IGSharp_DrawList_Destroy(clone);
     IGSharp_EndFrame();
 

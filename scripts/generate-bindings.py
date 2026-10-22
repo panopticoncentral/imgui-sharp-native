@@ -5,6 +5,7 @@ The committed output is usable without Clang; --check verifies it in CI.
 """
 import argparse
 import hashlib
+import html
 import json
 import os
 from pathlib import Path
@@ -172,6 +173,7 @@ for name,fields in sorted(mirrors.items()):
 probes.append('    return SIZE_MAX;\n}')
 # Enums are public C# types, generated with explicit values on every member.
 enumcs=[pre,'using System;','namespace SdlSharp.ImGui;']
+enum_docs = dict(re.findall(r'^\s*(IGSharp_\w+)\s*=.*?//\s*(.*)$', source, re.M))
 def constant(n):
     if n.get('kind')=='ConstantExpr' and 'value' in n:return int(n['value'])
     for ch in n.get('inner',[]):
@@ -179,6 +181,7 @@ def constant(n):
         if v is not None:return v
 for name,n in sorted(enums.items()):
     managed=name.removeprefix('IGSharp_')
+    enumcs.append(f'/// <summary>Dear ImGui {managed} values.</summary>')
     if 'Flags' in managed or managed=='Mod':enumcs.append('[Flags]')
     enumcs.extend([f'public enum {managed} : int','{']);prev=-1
     for f in n.get('inner',[]):
@@ -187,6 +190,8 @@ for name,n in sorted(enums.items()):
         member=f['name'].removeprefix(name+'_')
         if name == 'IGSharp_Key' and member.startswith('IGSharp_Mod_'): member = 'Mod'+member.removeprefix('IGSharp_Mod_')
         if member[0].isdigit():member='D'+member
+        description = enum_docs.get(f['name'], 'Native '+f['name']+' value.')
+        enumcs.append(f'    /// <summary>{html.escape(description)}</summary>')
         enumcs.append(f'    {ident(member)} = unchecked((int){prev}),')
     enumcs.append('}')
 files={args.output/'Native.cs':cs,args.output/'Native.Utf8.cs':utf,args.output/'Native.Layouts.cs':validation,args.output/'Enums.cs':enumcs,ROOT/'src/imgui_sharp_abi.inc':probes}

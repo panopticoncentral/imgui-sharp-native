@@ -52,7 +52,7 @@ SDL3 instance.
 
 ```xml
 <PackageReference Include="SdlSharp" Version="..." />
-<PackageReference Include="ImguiSharp.Redist" Version="0.4.0-preview.1" />
+<PackageReference Include="ImguiSharp.Redist" Version="0.4.0-preview.2" />
 ```
 
 `SdlSharp.ImGui` references both `SdlSharp` and `ImguiSharp.Redist`. Applications

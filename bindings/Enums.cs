@@ -2,899 +2,1679 @@
 
 using System;
 namespace SdlSharp.ImGui;
+/// <summary>Dear ImGui BackendFlags values.</summary>
 [Flags]
 public enum BackendFlags : int
 {
+    /// <summary>Native IGSharp_BackendFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Backend Platform supports gamepad and currently has one connected.</summary>
     HasGamepad = unchecked((int)1),
+    /// <summary>Backend Platform supports honoring GetMouseCursor() value to change the OS cursor shape.</summary>
     HasMouseCursors = unchecked((int)2),
+    /// <summary>Backend Platform supports io.WantSetMousePos requests to reposition the OS mouse position.</summary>
     HasSetMousePos = unchecked((int)4),
+    /// <summary>Backend Renderer supports ImDrawCmd::VtxOffset. Enables output of large meshes (64K+ vertices) while still using 16-bit indices.</summary>
     RendererHasVtxOffset = unchecked((int)8),
+    /// <summary>Backend Renderer supports ImTextureData requests to create/update/destroy textures.</summary>
     RendererHasTextures = unchecked((int)16),
 }
+/// <summary>Dear ImGui ButtonFlags values.</summary>
 [Flags]
 public enum ButtonFlags : int
 {
+    /// <summary>Native IGSharp_ButtonFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>React on left mouse button (default)</summary>
     MouseButtonLeft = unchecked((int)1),
+    /// <summary>React on right mouse button</summary>
     MouseButtonRight = unchecked((int)2),
+    /// <summary>React on center mouse button</summary>
     MouseButtonMiddle = unchecked((int)4),
+    /// <summary>[Internal]</summary>
     MouseButtonMask_ = unchecked((int)7),
+    /// <summary>InvisibleButton(): do not disable navigation/tabbing. Otherwise disabled by default.</summary>
     EnableNav = unchecked((int)8),
+    /// <summary>Hit testing will allow subsequent widgets to overlap this one.</summary>
     AllowOverlap = unchecked((int)4096),
 }
+/// <summary>Dear ImGui ChildFlags values.</summary>
 [Flags]
 public enum ChildFlags : int
 {
+    /// <summary>Native IGSharp_ChildFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Show an outer border and enable WindowPadding. (always == 1 == true for legacy reason)</summary>
     Borders = unchecked((int)1),
+    /// <summary>Pad with style.WindowPadding even if no border are drawn</summary>
     AlwaysUseWindowPadding = unchecked((int)2),
+    /// <summary>Allow resize from right border (layout direction)</summary>
     ResizeX = unchecked((int)4),
+    /// <summary>Allow resize from bottom border (layout direction)</summary>
     ResizeY = unchecked((int)8),
+    /// <summary>Enable auto-resizing width</summary>
     AutoResizeX = unchecked((int)16),
+    /// <summary>Enable auto-resizing height</summary>
     AutoResizeY = unchecked((int)32),
+    /// <summary>Combined with AutoResizeX/AutoResizeY, always measure size even when child is hidden</summary>
     AlwaysAutoResize = unchecked((int)64),
+    /// <summary>Style the child window like a framed item</summary>
     FrameStyle = unchecked((int)128),
+    /// <summary>[BETA] Share focus scope, allow nav to cross over parent border</summary>
     NavFlattened = unchecked((int)256),
 }
+/// <summary>Dear ImGui Col values.</summary>
 public enum Col : int
 {
+    /// <summary>Native IGSharp_Col_Text value.</summary>
     Text = unchecked((int)0),
+    /// <summary>Native IGSharp_Col_TextDisabled value.</summary>
     TextDisabled = unchecked((int)1),
+    /// <summary>Native IGSharp_Col_WindowBg value.</summary>
     WindowBg = unchecked((int)2),
+    /// <summary>Native IGSharp_Col_ChildBg value.</summary>
     ChildBg = unchecked((int)3),
+    /// <summary>Native IGSharp_Col_PopupBg value.</summary>
     PopupBg = unchecked((int)4),
+    /// <summary>Native IGSharp_Col_Border value.</summary>
     Border = unchecked((int)5),
+    /// <summary>Native IGSharp_Col_BorderShadow value.</summary>
     BorderShadow = unchecked((int)6),
+    /// <summary>Native IGSharp_Col_FrameBg value.</summary>
     FrameBg = unchecked((int)7),
+    /// <summary>Native IGSharp_Col_FrameBgHovered value.</summary>
     FrameBgHovered = unchecked((int)8),
+    /// <summary>Native IGSharp_Col_FrameBgActive value.</summary>
     FrameBgActive = unchecked((int)9),
+    /// <summary>Native IGSharp_Col_TitleBg value.</summary>
     TitleBg = unchecked((int)10),
+    /// <summary>Native IGSharp_Col_TitleBgActive value.</summary>
     TitleBgActive = unchecked((int)11),
+    /// <summary>Native IGSharp_Col_TitleBgCollapsed value.</summary>
     TitleBgCollapsed = unchecked((int)12),
+    /// <summary>Native IGSharp_Col_MenuBarBg value.</summary>
     MenuBarBg = unchecked((int)13),
+    /// <summary>Native IGSharp_Col_ScrollbarBg value.</summary>
     ScrollbarBg = unchecked((int)14),
+    /// <summary>Native IGSharp_Col_ScrollbarGrab value.</summary>
     ScrollbarGrab = unchecked((int)15),
+    /// <summary>Native IGSharp_Col_ScrollbarGrabHovered value.</summary>
     ScrollbarGrabHovered = unchecked((int)16),
+    /// <summary>Native IGSharp_Col_ScrollbarGrabActive value.</summary>
     ScrollbarGrabActive = unchecked((int)17),
+    /// <summary>Native IGSharp_Col_CheckMark value.</summary>
     CheckMark = unchecked((int)18),
+    /// <summary>Native IGSharp_Col_CheckboxSelectedBg value.</summary>
     CheckboxSelectedBg = unchecked((int)19),
+    /// <summary>Native IGSharp_Col_SliderGrab value.</summary>
     SliderGrab = unchecked((int)20),
+    /// <summary>Native IGSharp_Col_SliderGrabActive value.</summary>
     SliderGrabActive = unchecked((int)21),
+    /// <summary>Native IGSharp_Col_Button value.</summary>
     Button = unchecked((int)22),
+    /// <summary>Native IGSharp_Col_ButtonHovered value.</summary>
     ButtonHovered = unchecked((int)23),
+    /// <summary>Native IGSharp_Col_ButtonActive value.</summary>
     ButtonActive = unchecked((int)24),
+    /// <summary>Native IGSharp_Col_Header value.</summary>
     Header = unchecked((int)25),
+    /// <summary>Native IGSharp_Col_HeaderHovered value.</summary>
     HeaderHovered = unchecked((int)26),
+    /// <summary>Native IGSharp_Col_HeaderActive value.</summary>
     HeaderActive = unchecked((int)27),
+    /// <summary>Native IGSharp_Col_Separator value.</summary>
     Separator = unchecked((int)28),
+    /// <summary>Native IGSharp_Col_SeparatorHovered value.</summary>
     SeparatorHovered = unchecked((int)29),
+    /// <summary>Native IGSharp_Col_SeparatorActive value.</summary>
     SeparatorActive = unchecked((int)30),
+    /// <summary>Native IGSharp_Col_ResizeGrip value.</summary>
     ResizeGrip = unchecked((int)31),
+    /// <summary>Native IGSharp_Col_ResizeGripHovered value.</summary>
     ResizeGripHovered = unchecked((int)32),
+    /// <summary>Native IGSharp_Col_ResizeGripActive value.</summary>
     ResizeGripActive = unchecked((int)33),
+    /// <summary>Native IGSharp_Col_InputTextCursor value.</summary>
     InputTextCursor = unchecked((int)34),
+    /// <summary>Native IGSharp_Col_TabHovered value.</summary>
     TabHovered = unchecked((int)35),
+    /// <summary>Native IGSharp_Col_Tab value.</summary>
     Tab = unchecked((int)36),
+    /// <summary>Native IGSharp_Col_TabSelected value.</summary>
     TabSelected = unchecked((int)37),
+    /// <summary>Native IGSharp_Col_TabSelectedOverline value.</summary>
     TabSelectedOverline = unchecked((int)38),
+    /// <summary>Native IGSharp_Col_TabDimmed value.</summary>
     TabDimmed = unchecked((int)39),
+    /// <summary>Native IGSharp_Col_TabDimmedSelected value.</summary>
     TabDimmedSelected = unchecked((int)40),
+    /// <summary>Native IGSharp_Col_TabDimmedSelectedOverline value.</summary>
     TabDimmedSelectedOverline = unchecked((int)41),
+    /// <summary>Native IGSharp_Col_PlotLines value.</summary>
     PlotLines = unchecked((int)42),
+    /// <summary>Native IGSharp_Col_PlotLinesHovered value.</summary>
     PlotLinesHovered = unchecked((int)43),
+    /// <summary>Native IGSharp_Col_PlotHistogram value.</summary>
     PlotHistogram = unchecked((int)44),
+    /// <summary>Native IGSharp_Col_PlotHistogramHovered value.</summary>
     PlotHistogramHovered = unchecked((int)45),
+    /// <summary>Native IGSharp_Col_TableHeaderBg value.</summary>
     TableHeaderBg = unchecked((int)46),
+    /// <summary>Native IGSharp_Col_TableBorderStrong value.</summary>
     TableBorderStrong = unchecked((int)47),
+    /// <summary>Native IGSharp_Col_TableBorderLight value.</summary>
     TableBorderLight = unchecked((int)48),
+    /// <summary>Native IGSharp_Col_TableRowBg value.</summary>
     TableRowBg = unchecked((int)49),
+    /// <summary>Native IGSharp_Col_TableRowBgAlt value.</summary>
     TableRowBgAlt = unchecked((int)50),
+    /// <summary>Native IGSharp_Col_TextLink value.</summary>
     TextLink = unchecked((int)51),
+    /// <summary>Native IGSharp_Col_TextSelectedBg value.</summary>
     TextSelectedBg = unchecked((int)52),
+    /// <summary>Native IGSharp_Col_TreeLines value.</summary>
     TreeLines = unchecked((int)53),
+    /// <summary>Native IGSharp_Col_DragDropTarget value.</summary>
     DragDropTarget = unchecked((int)54),
+    /// <summary>Native IGSharp_Col_DragDropTargetBg value.</summary>
     DragDropTargetBg = unchecked((int)55),
+    /// <summary>Native IGSharp_Col_UnsavedMarker value.</summary>
     UnsavedMarker = unchecked((int)56),
+    /// <summary>Native IGSharp_Col_NavCursor value.</summary>
     NavCursor = unchecked((int)57),
+    /// <summary>Native IGSharp_Col_NavWindowingHighlight value.</summary>
     NavWindowingHighlight = unchecked((int)58),
+    /// <summary>Native IGSharp_Col_NavWindowingDimBg value.</summary>
     NavWindowingDimBg = unchecked((int)59),
+    /// <summary>Native IGSharp_Col_ModalWindowDimBg value.</summary>
     ModalWindowDimBg = unchecked((int)60),
+    /// <summary>Native IGSharp_Col_COUNT value.</summary>
     COUNT = unchecked((int)61),
 }
+/// <summary>Dear ImGui ColorEditFlags values.</summary>
 [Flags]
 public enum ColorEditFlags : int
 {
+    /// <summary>Native IGSharp_ColorEditFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>// ColorEdit, ColorPicker, ColorButton: ignore Alpha component (will only read 3 components from the input pointer).</summary>
     NoAlpha = unchecked((int)2),
+    /// <summary>// ColorEdit: disable picker when clicking on color square.</summary>
     NoPicker = unchecked((int)4),
+    /// <summary>// ColorEdit: disable toggling options menu when right-clicking on inputs/small preview.</summary>
     NoOptions = unchecked((int)8),
+    /// <summary>// ColorEdit, ColorPicker: disable color square preview next to the inputs. (e.g. to show only the inputs)</summary>
     NoSmallPreview = unchecked((int)16),
+    /// <summary>// ColorEdit, ColorPicker: disable inputs sliders/text widgets (e.g. to show only the small preview color square).</summary>
     NoInputs = unchecked((int)32),
+    /// <summary>// ColorEdit, ColorPicker, ColorButton: disable tooltip when hovering the preview.</summary>
     NoTooltip = unchecked((int)64),
+    /// <summary>// ColorEdit, ColorPicker: disable display of inline text label (the label is still forwarded to the tooltip and picker).</summary>
     NoLabel = unchecked((int)128),
+    /// <summary>// ColorPicker: disable bigger color preview on right side of the picker, use small color square preview instead.</summary>
     NoSidePreview = unchecked((int)256),
+    /// <summary>// ColorEdit: disable drag and drop target/source. ColorButton: disable drag and drop source.</summary>
     NoDragDrop = unchecked((int)512),
+    /// <summary>// ColorButton: disable border (which is enforced by default)</summary>
     NoBorder = unchecked((int)1024),
+    /// <summary>// ColorEdit: disable rendering R/G/B/A color marker. May also be disabled globally by setting style.ColorMarkerSize = 0.</summary>
     NoColorMarkers = unchecked((int)2048),
+    /// <summary>// ColorEdit, ColorPicker, ColorButton: disable alpha in the preview,. Contrary to _NoAlpha it may still be edited when calling ColorEdit4()/ColorPicker4(). For ColorButton() this does the same as _NoAlpha.</summary>
     AlphaOpaque = unchecked((int)4096),
+    /// <summary>// ColorEdit, ColorPicker, ColorButton: disable rendering a checkerboard background behind transparent color.</summary>
     AlphaNoBg = unchecked((int)8192),
+    /// <summary>// ColorEdit, ColorPicker, ColorButton: display half opaque / half transparent preview.</summary>
     AlphaPreviewHalf = unchecked((int)16384),
+    /// <summary>// ColorEdit, ColorPicker: show vertical alpha bar/gradient in picker.</summary>
     AlphaBar = unchecked((int)262144),
+    /// <summary>// (WIP) ColorEdit: Currently only disable 0.0f..1.0f limits in RGBA edition (note: you probably want to use IGSharp_ColorEditFlags_Float flag as well).</summary>
     HDR = unchecked((int)524288),
+    /// <summary>[Display]    // ColorEdit: override _display_ type among RGB/HSV/Hex. ColorPicker: select any combination using one or more of RGB/HSV/Hex.</summary>
     DisplayRGB = unchecked((int)1048576),
+    /// <summary>[Display]    // &quot;</summary>
     DisplayHSV = unchecked((int)2097152),
+    /// <summary>[Display]    // &quot;</summary>
     DisplayHex = unchecked((int)4194304),
+    /// <summary>[DataType]   // ColorEdit, ColorPicker, ColorButton: _display_ values formatted as 0..255.</summary>
     Uint8 = unchecked((int)8388608),
+    /// <summary>[DataType]   // ColorEdit, ColorPicker, ColorButton: _display_ values formatted as 0.0f..1.0f floats instead of 0..255 integers. No round-trip of value via integers.</summary>
     Float = unchecked((int)16777216),
+    /// <summary>[Picker]     // ColorPicker: bar for Hue, rectangle for Sat/Value.</summary>
     PickerHueBar = unchecked((int)33554432),
+    /// <summary>[Picker]     // ColorPicker: wheel for Hue, triangle for Sat/Value.</summary>
     PickerHueWheel = unchecked((int)67108864),
+    /// <summary>[Picker]     // ColorPicker: disable rotating Sat/Value triangle. Best set in io.ConfigColorEditFlags once.</summary>
     PickerNoRotate = unchecked((int)134217728),
+    /// <summary>[Input]      // ColorEdit, ColorPicker: input and output data in RGB format.</summary>
     InputRGB = unchecked((int)268435456),
+    /// <summary>[Input]      // ColorEdit, ColorPicker: input and output data in HSV format.</summary>
     InputHSV = unchecked((int)536870912),
+    /// <summary>Native IGSharp_ColorEditFlags_DefaultOptions_ value.</summary>
     DefaultOptions_ = unchecked((int)311427072),
+    /// <summary>Native IGSharp_ColorEditFlags_AlphaMask_ value.</summary>
     AlphaMask_ = unchecked((int)28674),
+    /// <summary>Native IGSharp_ColorEditFlags_DisplayMask_ value.</summary>
     DisplayMask_ = unchecked((int)7340032),
+    /// <summary>Native IGSharp_ColorEditFlags_DataTypeMask_ value.</summary>
     DataTypeMask_ = unchecked((int)25165824),
+    /// <summary>Native IGSharp_ColorEditFlags_PickerMask_ value.</summary>
     PickerMask_ = unchecked((int)100663296),
+    /// <summary>Native IGSharp_ColorEditFlags_InputMask_ value.</summary>
     InputMask_ = unchecked((int)805306368),
 }
+/// <summary>Dear ImGui ComboFlags values.</summary>
 [Flags]
 public enum ComboFlags : int
 {
+    /// <summary>Native IGSharp_ComboFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Align the popup toward the left by default</summary>
     PopupAlignLeft = unchecked((int)1),
+    /// <summary>Max ~4 items visible. Tip: If you want your combo popup to be a specific size you can use SetNextWindowSizeConstraints() prior to calling BeginCombo()</summary>
     HeightSmall = unchecked((int)2),
+    /// <summary>Max ~8 items visible (default)</summary>
     HeightRegular = unchecked((int)4),
+    /// <summary>Max ~20 items visible</summary>
     HeightLarge = unchecked((int)8),
+    /// <summary>As many fitting items as possible</summary>
     HeightLargest = unchecked((int)16),
+    /// <summary>Display on the preview box without the square arrow button</summary>
     NoArrowButton = unchecked((int)32),
+    /// <summary>Display only a square arrow button</summary>
     NoPreview = unchecked((int)64),
+    /// <summary>Width dynamically calculated from preview contents</summary>
     WidthFitPreview = unchecked((int)128),
+    /// <summary>Native IGSharp_ComboFlags_HeightMask_ value.</summary>
     HeightMask_ = unchecked((int)30),
 }
+/// <summary>Dear ImGui Cond values.</summary>
 public enum Cond : int
 {
+    /// <summary>No condition (always set the variable), same as _Always</summary>
     None = unchecked((int)0),
+    /// <summary>No condition (always set the variable), same as _None</summary>
     Always = unchecked((int)1),
+    /// <summary>Set the variable once per runtime session (only the first call will succeed)</summary>
     Once = unchecked((int)2),
+    /// <summary>Set the variable if the object/window has no persistently saved data (no entry in .ini file)</summary>
     FirstUseEver = unchecked((int)4),
+    /// <summary>Set the variable if the object/window is appearing after being hidden/inactive (or the first time)</summary>
     Appearing = unchecked((int)8),
 }
+/// <summary>Dear ImGui ConfigFlags values.</summary>
 [Flags]
 public enum ConfigFlags : int
 {
+    /// <summary>Native IGSharp_ConfigFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Master keyboard navigation enable flag.</summary>
     NavEnableKeyboard = unchecked((int)1),
+    /// <summary>Master gamepad navigation enable flag. Backend also needs to set ImGuiBackendFlags_HasGamepad.</summary>
     NavEnableGamepad = unchecked((int)2),
+    /// <summary>Instruct dear imgui to disable mouse inputs and interactions.</summary>
     NoMouse = unchecked((int)16),
+    /// <summary>Instruct backend to not alter mouse cursor shape and visibility.</summary>
     NoMouseCursorChange = unchecked((int)32),
+    /// <summary>Instruct dear imgui to disable keyboard inputs and interactions.</summary>
     NoKeyboard = unchecked((int)64),
+    /// <summary>Application is SRGB-aware.</summary>
     IsSRGB = unchecked((int)1048576),
+    /// <summary>Application is using a touch screen instead of a mouse.</summary>
     IsTouchScreen = unchecked((int)2097152),
 }
+/// <summary>Dear ImGui DataType values.</summary>
 public enum DataType : int
 {
+    /// <summary>Native IGSharp_DataType_S8 value.</summary>
     S8 = unchecked((int)0),
+    /// <summary>Native IGSharp_DataType_U8 value.</summary>
     U8 = unchecked((int)1),
+    /// <summary>Native IGSharp_DataType_S16 value.</summary>
     S16 = unchecked((int)2),
+    /// <summary>Native IGSharp_DataType_U16 value.</summary>
     U16 = unchecked((int)3),
+    /// <summary>Native IGSharp_DataType_S32 value.</summary>
     S32 = unchecked((int)4),
+    /// <summary>Native IGSharp_DataType_U32 value.</summary>
     U32 = unchecked((int)5),
+    /// <summary>Native IGSharp_DataType_S64 value.</summary>
     S64 = unchecked((int)6),
+    /// <summary>Native IGSharp_DataType_U64 value.</summary>
     U64 = unchecked((int)7),
+    /// <summary>Native IGSharp_DataType_Float value.</summary>
     Float = unchecked((int)8),
+    /// <summary>Native IGSharp_DataType_Double value.</summary>
     Double = unchecked((int)9),
+    /// <summary>Native IGSharp_DataType_Bool value.</summary>
     Bool = unchecked((int)10),
+    /// <summary>Native IGSharp_DataType_String value.</summary>
     String = unchecked((int)11),
+    /// <summary>Native IGSharp_DataType_COUNT value.</summary>
     COUNT = unchecked((int)12),
 }
+/// <summary>Dear ImGui Dir values.</summary>
 public enum Dir : int
 {
+    /// <summary>Native IGSharp_Dir_None value.</summary>
     None = unchecked((int)-1),
+    /// <summary>Native IGSharp_Dir_Left value.</summary>
     Left = unchecked((int)0),
+    /// <summary>Native IGSharp_Dir_Right value.</summary>
     Right = unchecked((int)1),
+    /// <summary>Native IGSharp_Dir_Up value.</summary>
     Up = unchecked((int)2),
+    /// <summary>Native IGSharp_Dir_Down value.</summary>
     Down = unchecked((int)3),
+    /// <summary>Native IGSharp_Dir_COUNT value.</summary>
     COUNT = unchecked((int)4),
 }
+/// <summary>Dear ImGui DragDropFlags values.</summary>
 [Flags]
 public enum DragDropFlags : int
 {
+    /// <summary>Native IGSharp_DragDropFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Disable preview tooltip. By default, a successful call to BeginDragDropSource opens a tooltip so you can display a preview or description of the source contents. This flag disables this behavior.</summary>
     SourceNoPreviewTooltip = unchecked((int)1),
+    /// <summary>By default, when dragging we clear data so that IsItemHovered() will return false, to avoid subsequent user code submitting tooltips. This flag disables this behavior so you can still call IsItemHovered() on the source item.</summary>
     SourceNoDisableHover = unchecked((int)2),
+    /// <summary>Disable the behavior that allows to open tree nodes and collapsing header by holding over them while dragging a source item.</summary>
     SourceNoHoldToOpenOthers = unchecked((int)4),
+    /// <summary>Allow items such as Text(), Image() that have no unique identifier to be used as drag source, by manufacturing a temporary identifier based on their window-relative position. This is extremely unusual within the dear imgui ecosystem and so we made it explicit.</summary>
     SourceAllowNullID = unchecked((int)8),
+    /// <summary>External source (from outside of dear imgui), won&#x27;t attempt to read current item/window info. Will always return true. Only one Extern source can be active simultaneously.</summary>
     SourceExtern = unchecked((int)16),
+    /// <summary>Automatically expire the payload if the source cease to be submitted (otherwise payloads are persisting while being dragged)</summary>
     PayloadAutoExpire = unchecked((int)32),
+    /// <summary>Hint to specify that the payload may not be copied outside current dear imgui context.</summary>
     PayloadNoCrossContext = unchecked((int)64),
+    /// <summary>Hint to specify that the payload may not be copied outside current process.</summary>
     PayloadNoCrossProcess = unchecked((int)128),
+    /// <summary>AcceptDragDropPayload() will returns true even before the mouse button is released. You can then call IsDelivery() to test if the payload needs to be delivered.</summary>
     AcceptBeforeDelivery = unchecked((int)1024),
+    /// <summary>Do not draw the default highlight rectangle when hovering over target.</summary>
     AcceptNoDrawDefaultRect = unchecked((int)2048),
+    /// <summary>Request hiding the BeginDragDropSource tooltip from the BeginDragDropTarget site.</summary>
     AcceptNoPreviewTooltip = unchecked((int)4096),
+    /// <summary>Accepting item will render as if hovered. Useful for e.g. a Button() used as a drop target.</summary>
     AcceptDrawAsHovered = unchecked((int)8192),
+    /// <summary>For peeking ahead and inspecting the payload before delivery.</summary>
     AcceptPeekOnly = unchecked((int)3072),
 }
+/// <summary>Dear ImGui DrawFlags values.</summary>
 [Flags]
 public enum DrawFlags : int
 {
+    /// <summary>Native IGSharp_DrawFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Round top-left corner only (when &#x27;rounding &gt; 0.0f&#x27;, we default to all corners).</summary>
     RoundTopLeft = unchecked((int)16),
+    /// <summary>Round top-right corner only (when &#x27;rounding &gt; 0.0f&#x27;, we default to all corners).</summary>
     RoundTopRight = unchecked((int)32),
+    /// <summary>Round bottom-left corner only (when &#x27;rounding &gt; 0.0f&#x27;, we default to all corners).</summary>
     RoundBottomLeft = unchecked((int)64),
+    /// <summary>Round bottom-right corner only (when &#x27;rounding &gt; 0.0f&#x27;, we default to all corners).</summary>
     RoundBottomRight = unchecked((int)128),
+    /// <summary>Disable rounding even when &#x27;rounding &gt; 0.0f&#x27;. This value is NOT zero, it is NOT an implicit flag!</summary>
     RoundNone = unchecked((int)256),
+    /// <summary>Default when rounding is enabled.</summary>
     RoundAll = unchecked((int)240),
+    /// <summary>Native IGSharp_DrawFlags_RoundTop value.</summary>
     RoundTop = unchecked((int)48),
+    /// <summary>Native IGSharp_DrawFlags_RoundBottom value.</summary>
     RoundBottom = unchecked((int)192),
+    /// <summary>Native IGSharp_DrawFlags_RoundLeft value.</summary>
     RoundLeft = unchecked((int)80),
+    /// <summary>Native IGSharp_DrawFlags_RoundRight value.</summary>
     RoundRight = unchecked((int)160),
+    /// <summary>Close PathStroke/AddPolyline shapes.</summary>
     Closed = unchecked((int)512),
+    /// <summary>PathStroke(), AddPolyline(): use miter joins/corners only. This assumes that the input polyline does not have corners sharper than 90 degrees. Slightly faster.</summary>
     JoinMiter = unchecked((int)1024),
+    /// <summary>PathStroke(), AddPolyline(): use square cap line ends.</summary>
     CapSquare = unchecked((int)2048),
+    /// <summary>Enable anti-aliasing for Filled shapes.</summary>
     AAFill = unchecked((int)4096),
+    /// <summary>Enable anti-aliasing for Strokes (lines, borders).</summary>
     AALines = unchecked((int)8192),
+    /// <summary>Enable anti-aliasing for Strokes Ends. Requires AALines to also be enabled. Useful on thick strokes or for precise continuity of multiple lines. A little more costly.</summary>
     AALineEnds = unchecked((int)16384),
+    /// <summary>Draw stroke inside of the shape outline (default for closed shapes and AddLineH, AddLineV functions)</summary>
     StrokeInside = unchecked((int)131072),
+    /// <summary>Draw stroke at the center of the shape outline (default for paths, bezier, and AddLine functions)</summary>
     StrokeCenter = unchecked((int)262144),
+    /// <summary>Draw stroke at the center of the shape outline, so that half thickness rounded down will be outside, and the rest inside the shape outline. Useful for axis-aligned shapes: AddLineH, AddLineV, AddRect. Does not animate well!</summary>
     StrokeCenterBiased = unchecked((int)393216),
+    /// <summary>Draw stroke outside of the shape outline</summary>
     StrokeOutside = unchecked((int)524288),
+    /// <summary>Use legacy positioning + enable JoinMiter + disable AALineEnds. Must be all bits set.</summary>
     StrokeLegacy = unchecked((int)917504),
+    /// <summary>Disable automatically snapping AddText() calls to pixel boundaries.</summary>
     TextNoPixelSnap = unchecked((int)1048576),
+    /// <summary>Enable using textures instead of strokes to draw rounded corners/circles where possible (faster). Used by default unless &#x27;ImFontAtlasFlags_NoBakedRoundCorners&#x27; is enabled in the font atlas.</summary>
     UseTexForRoundCorners = unchecked((int)2097152),
+    /// <summary>Can emit &#x27;VtxOffset &gt; 0&#x27; to allow large meshes with 16-bit ImDrawIdx. Used by default when &#x27;ImGuiBackendFlags_RendererHasVtxOffset&#x27; is enabled by the backend.</summary>
     UseVtxOffset = unchecked((int)4194304),
+    /// <summary>[Internal]</summary>
     AllowTexForRoundCorners_ = unchecked((int)8388608),
+    /// <summary>[Internal]</summary>
     RoundMask_ = unchecked((int)496),
+    /// <summary>[Internal] Values allowed in PushDrawFlag() scope.</summary>
     AllowInPushScope_ = unchecked((int)8286704),
+    /// <summary>Native IGSharp_DrawFlags_AllowInFrameScope_ value.</summary>
     AllowInFrameScope_ = unchecked((int)16675312),
+    /// <summary>[Internal]</summary>
     StrokeMask_ = unchecked((int)917504),
+    /// <summary>[Internal] == 0x8000000F. Reserved to detect misuses.</summary>
     InvalidMask_ = unchecked((int)-2147483633),
 }
+/// <summary>Dear ImGui FocusedFlags values.</summary>
 [Flags]
 public enum FocusedFlags : int
 {
+    /// <summary>Native IGSharp_FocusedFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Return true if any children of the window is focused</summary>
     ChildWindows = unchecked((int)1),
+    /// <summary>Test from root window (top most parent of the current hierarchy)</summary>
     RootWindow = unchecked((int)2),
+    /// <summary>Return true if any window is focused. Important: If you are trying to tell how to dispatch your low-level inputs, do NOT use this. Use &#x27;io.WantCaptureMouse&#x27; instead! Please read the FAQ!</summary>
     AnyWindow = unchecked((int)4),
+    /// <summary>Do not consider popup hierarchy (do not treat popup emitter as parent of popup) (when used with _ChildWindows or _RootWindow)</summary>
     NoPopupHierarchy = unchecked((int)8),
+    /// <summary>Native IGSharp_FocusedFlags_RootAndChildWindows value.</summary>
     RootAndChildWindows = unchecked((int)3),
 }
+/// <summary>Dear ImGui FontAtlasFlags values.</summary>
 [Flags]
 public enum FontAtlasFlags : int
 {
+    /// <summary>Native IGSharp_FontAtlasFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Don&#x27;t round the height to next power of two</summary>
     NoPowerOfTwoHeight = unchecked((int)1),
+    /// <summary>Don&#x27;t build software mouse cursors into the atlas (save a little texture memory)</summary>
     NoMouseCursors = unchecked((int)2),
+    /// <summary>Don&#x27;t build anti-aliased line textures into the atlas (save a little texture memory). SINCE 1.93.0 THIS PREVENTS ANTI-ALIASED LINES FROM WORKING AND WILL DISABLE THEM.</summary>
     NoBakedLines = unchecked((int)4),
+    /// <summary>Don&#x27;t build round corners into the atlas.</summary>
     NoBakedRoundCorners = unchecked((int)8),
 }
+/// <summary>Dear ImGui FontFlags values.</summary>
 [Flags]
 public enum FontFlags : int
 {
+    /// <summary>Native IGSharp_FontFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Disable throwing an error/assert when calling AddFontXXX() with missing file/data. Calling code is expected to check AddFontXXX() return value.</summary>
     NoLoadError = unchecked((int)2),
+    /// <summary>[Internal] Disable loading new glyphs.</summary>
     NoLoadGlyphs = unchecked((int)4),
+    /// <summary>[Internal] Disable loading new baked sizes, disable garbage collecting current ones.</summary>
     LockBakedSizes = unchecked((int)8),
 }
+/// <summary>Dear ImGui HoveredFlags values.</summary>
 [Flags]
 public enum HoveredFlags : int
 {
+    /// <summary>Return true if directly over the item/window, not obstructed by another window, not obstructed by an active popup or modal blocking inputs under them.</summary>
     None = unchecked((int)0),
+    /// <summary>IsWindowHovered() only: Return true if any children of the window is hovered</summary>
     ChildWindows = unchecked((int)1),
+    /// <summary>IsWindowHovered() only: Test from root window (top most parent of the current hierarchy)</summary>
     RootWindow = unchecked((int)2),
+    /// <summary>IsWindowHovered() only: Return true if any window is hovered</summary>
     AnyWindow = unchecked((int)4),
+    /// <summary>IsWindowHovered() only: Do not consider popup hierarchy (do not treat popup emitter as parent of popup) (when used with _ChildWindows or _RootWindow)</summary>
     NoPopupHierarchy = unchecked((int)8),
+    /// <summary>Return true even if a popup window is normally blocking access to this item/window</summary>
     AllowWhenBlockedByPopup = unchecked((int)32),
+    /// <summary>Return true even if an active item is blocking access to this item/window. Useful for Drag and Drop patterns.</summary>
     AllowWhenBlockedByActiveItem = unchecked((int)128),
+    /// <summary>IsItemHovered() only: Return true even if the item uses AllowOverlap mode and is overlapped by another hoverable item.</summary>
     AllowWhenOverlappedByItem = unchecked((int)256),
+    /// <summary>IsItemHovered() only: Return true even if the position is obstructed or overlapped by another window.</summary>
     AllowWhenOverlappedByWindow = unchecked((int)512),
+    /// <summary>IsItemHovered() only: Return true even if the item is disabled</summary>
     AllowWhenDisabled = unchecked((int)1024),
+    /// <summary>IsItemHovered() only: Disable using keyboard/gamepad navigation state when active, always query mouse</summary>
     NoNavOverride = unchecked((int)2048),
+    /// <summary>Native IGSharp_HoveredFlags_AllowWhenOverlapped value.</summary>
     AllowWhenOverlapped = unchecked((int)768),
+    /// <summary>Native IGSharp_HoveredFlags_RectOnly value.</summary>
     RectOnly = unchecked((int)928),
+    /// <summary>Native IGSharp_HoveredFlags_RootAndChildWindows value.</summary>
     RootAndChildWindows = unchecked((int)3),
+    /// <summary>Shortcut for standard flags when using IsItemHovered() + SetTooltip() sequence.</summary>
     ForTooltip = unchecked((int)4096),
+    /// <summary>Require mouse to be stationary for style.HoverStationaryDelay (~0.15 sec) _at least one time_. After this, can move on same item/window. Using the stationary test tends to reduces the need for a long delay.</summary>
     Stationary = unchecked((int)8192),
+    /// <summary>IsItemHovered() only: Return true immediately (default). As this is the default you generally ignore this.</summary>
     DelayNone = unchecked((int)16384),
+    /// <summary>IsItemHovered() only: Return true after style.HoverDelayShort elapsed (~0.15 sec) (shared between items) + requires mouse to be stationary for style.HoverStationaryDelay (once per item).</summary>
     DelayShort = unchecked((int)32768),
+    /// <summary>IsItemHovered() only: Return true after style.HoverDelayNormal elapsed (~0.40 sec) (shared between items) + requires mouse to be stationary for style.HoverStationaryDelay (once per item).</summary>
     DelayNormal = unchecked((int)65536),
+    /// <summary>IsItemHovered() only: Disable shared delay system where moving from one item to the next keeps the previous timer for a short time (standard for tooltips with long delays)</summary>
     NoSharedDelay = unchecked((int)131072),
 }
+/// <summary>Dear ImGui ImplSDL3_GamepadMode values.</summary>
 public enum ImplSDL3_GamepadMode : int
 {
+    /// <summary>Native IGSharp_ImplSDL3_GamepadMode_AutoFirst value.</summary>
     AutoFirst = unchecked((int)0),
+    /// <summary>Native IGSharp_ImplSDL3_GamepadMode_AutoAll value.</summary>
     AutoAll = unchecked((int)1),
+    /// <summary>Native IGSharp_ImplSDL3_GamepadMode_Manual value.</summary>
     Manual = unchecked((int)2),
 }
+/// <summary>Dear ImGui ImplSDL3_MouseCaptureMode values.</summary>
 public enum ImplSDL3_MouseCaptureMode : int
 {
+    /// <summary>Native IGSharp_ImplSDL3_MouseCaptureMode_Enabled value.</summary>
     Enabled = unchecked((int)0),
+    /// <summary>Native IGSharp_ImplSDL3_MouseCaptureMode_EnabledAfterDrag value.</summary>
     EnabledAfterDrag = unchecked((int)1),
+    /// <summary>Native IGSharp_ImplSDL3_MouseCaptureMode_Disabled value.</summary>
     Disabled = unchecked((int)2),
 }
+/// <summary>Dear ImGui InputFlags values.</summary>
 [Flags]
 public enum InputFlags : int
 {
+    /// <summary>Native IGSharp_InputFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Enable repeat. Return true on successive repeats.</summary>
     Repeat = unchecked((int)1),
+    /// <summary>Route to active item only.</summary>
     RouteActive = unchecked((int)1024),
+    /// <summary>Route to windows in the focus stack (DEFAULT).</summary>
     RouteFocused = unchecked((int)2048),
+    /// <summary>Global route (unless a focused window or active item registered the route).</summary>
     RouteGlobal = unchecked((int)4096),
+    /// <summary>Do not register route, poll keys directly.</summary>
     RouteAlways = unchecked((int)8192),
+    /// <summary>Option: global route: higher priority than focused route.</summary>
     RouteOverFocused = unchecked((int)16384),
+    /// <summary>Option: global route: higher priority than active item.</summary>
     RouteOverActive = unchecked((int)32768),
+    /// <summary>Option: global route: not applied if underlying background/void is focused.</summary>
     RouteUnlessBgFocused = unchecked((int)65536),
+    /// <summary>Option: route evaluated from the point of view of root window rather than current window.</summary>
     RouteFromRootWindow = unchecked((int)131072),
+    /// <summary>Automatically display a tooltip when hovering item [BETA]</summary>
     Tooltip = unchecked((int)262144),
 }
+/// <summary>Dear ImGui InputTextFlags values.</summary>
 [Flags]
 public enum InputTextFlags : int
 {
+    /// <summary>Native IGSharp_InputTextFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Allow 0123456789.+-*/</summary>
     CharsDecimal = unchecked((int)1),
+    /// <summary>Allow 0123456789ABCDEFabcdef</summary>
     CharsHexadecimal = unchecked((int)2),
+    /// <summary>Allow 0123456789.+-*/eE (Scientific notation input)</summary>
     CharsScientific = unchecked((int)4),
+    /// <summary>Turn a..z into A..Z</summary>
     CharsUppercase = unchecked((int)8),
+    /// <summary>Filter out spaces, tabs</summary>
     CharsNoBlank = unchecked((int)16),
+    /// <summary>Pressing TAB input a &#x27;\t&#x27; character into the text field</summary>
     AllowTabInput = unchecked((int)32),
+    /// <summary>Return &#x27;true&#x27; when Enter is pressed (as opposed to every time the value was modified)</summary>
     EnterReturnsTrue = unchecked((int)64),
+    /// <summary>Escape key clears content if not empty, and deactivate otherwise</summary>
     EscapeClearsAll = unchecked((int)128),
+    /// <summary>In multi-line mode: validate with Enter, add new line with Ctrl+Enter</summary>
     CtrlEnterForNewLine = unchecked((int)256),
+    /// <summary>Read-only mode</summary>
     ReadOnly = unchecked((int)512),
+    /// <summary>Password mode, display all characters as &#x27;*&#x27;, disable copy</summary>
     Password = unchecked((int)1024),
+    /// <summary>Overwrite mode</summary>
     AlwaysOverwrite = unchecked((int)2048),
+    /// <summary>Select entire text when first taking mouse focus</summary>
     AutoSelectAll = unchecked((int)4096),
+    /// <summary>InputFloat(), InputInt(), InputScalar() etc. only: parse empty string as zero value</summary>
     ParseEmptyRefVal = unchecked((int)8192),
+    /// <summary>InputFloat(), InputInt(), InputScalar() etc. only: when value is zero, do not display it</summary>
     DisplayEmptyRefVal = unchecked((int)16384),
+    /// <summary>Disable following the cursor horizontally</summary>
     NoHorizontalScroll = unchecked((int)32768),
+    /// <summary>Disable undo/redo</summary>
     NoUndoRedo = unchecked((int)65536),
+    /// <summary>When text doesn&#x27;t fit, elide left side to ensure right side stays visible. Single-line only!</summary>
     ElideLeft = unchecked((int)131072),
+    /// <summary>Callback on pressing TAB (for completion handling)</summary>
     CallbackCompletion = unchecked((int)262144),
+    /// <summary>Callback on pressing Up/Down arrows (for history handling)</summary>
     CallbackHistory = unchecked((int)524288),
+    /// <summary>Callback on each iteration</summary>
     CallbackAlways = unchecked((int)1048576),
+    /// <summary>Callback on character inputs to replace or discard them</summary>
     CallbackCharFilter = unchecked((int)2097152),
+    /// <summary>Callback on buffer capacity changes request</summary>
     CallbackResize = unchecked((int)4194304),
+    /// <summary>Callback on any edit</summary>
     CallbackEdit = unchecked((int)8388608),
+    /// <summary>InputTextMultiline(): word-wrap lines that are too long</summary>
     WordWrap = unchecked((int)16777216),
 }
+/// <summary>Dear ImGui ItemFlags values.</summary>
 [Flags]
 public enum ItemFlags : int
 {
+    /// <summary>Default:</summary>
     None = unchecked((int)0),
+    /// <summary>false    // Disable keyboard tabbing. This is a &quot;lighter&quot; version of IGSharp_ItemFlags_NoNav.</summary>
     NoTabStop = unchecked((int)1),
+    /// <summary>false    // Disable any form of focusing: keyboard/gamepad directional navigation and SetKeyboardFocusHere() calls.</summary>
     NoNav = unchecked((int)2),
+    /// <summary>false    // Disable item being a candidate for default focus (e.g. used by title bar items).</summary>
     NoNavDefaultFocus = unchecked((int)4),
+    /// <summary>false    // Any button-like behavior will have repeat mode enabled (based on io.KeyRepeatDelay and io.KeyRepeatRate values). Note that you can also call IsItemActive() after any button to tell if it is being held.</summary>
     ButtonRepeat = unchecked((int)8),
+    /// <summary>true     // MenuItem()/Selectable() automatically close their parent popup window.</summary>
     AutoClosePopups = unchecked((int)16),
+    /// <summary>false    // Allow submitting an item with the same identifier as an item already submitted this frame without triggering a warning tooltip if io.ConfigDebugHighlightIdConflicts is set.</summary>
     AllowDuplicateId = unchecked((int)32),
+    /// <summary>false    // [Internal] Disable interactions. DOES NOT affect visuals. This is used by BeginDisabled()/EndDisabled() and only provided here so you can read back via GetItemFlags().</summary>
     Disabled = unchecked((int)64),
+    /// <summary>true     // InputText: apply keyboard edits to backing value while typing. Otherwise, edits are applied when validating, tabbing out or losing focus.</summary>
     LiveEditOnInputText = unchecked((int)128),
+    /// <summary>false    // DragXXX, SliderXXX, InputScalar: apply keyboard edits to backing value while typing. Otherwise, edits are applied when validating, tabbing out or losing focus.</summary>
     LiveEditOnInputScalar = unchecked((int)256),
+    /// <summary>Native IGSharp_ItemFlags_LiveEditOnInput value.</summary>
     LiveEditOnInput = unchecked((int)384),
+    /// <summary>false    // [BETA] Represent a mixed/indeterminate value. Replace value label with &quot;-&quot; and apply edits on validation.</summary>
     MixedValue = unchecked((int)512),
 }
+/// <summary>Dear ImGui Key values.</summary>
 public enum Key : int
 {
+    /// <summary>Native IGSharp_Key_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Native IGSharp_Key_NamedKey_BEGIN value.</summary>
     NamedKey_BEGIN = unchecked((int)512),
+    /// <summary>Native IGSharp_Key_Tab value.</summary>
     Tab = unchecked((int)512),
+    /// <summary>Native IGSharp_Key_LeftArrow value.</summary>
     LeftArrow = unchecked((int)513),
+    /// <summary>Native IGSharp_Key_RightArrow value.</summary>
     RightArrow = unchecked((int)514),
+    /// <summary>Native IGSharp_Key_UpArrow value.</summary>
     UpArrow = unchecked((int)515),
+    /// <summary>Native IGSharp_Key_DownArrow value.</summary>
     DownArrow = unchecked((int)516),
+    /// <summary>Native IGSharp_Key_PageUp value.</summary>
     PageUp = unchecked((int)517),
+    /// <summary>Native IGSharp_Key_PageDown value.</summary>
     PageDown = unchecked((int)518),
+    /// <summary>Native IGSharp_Key_Home value.</summary>
     Home = unchecked((int)519),
+    /// <summary>Native IGSharp_Key_End value.</summary>
     End = unchecked((int)520),
+    /// <summary>Native IGSharp_Key_Insert value.</summary>
     Insert = unchecked((int)521),
+    /// <summary>Native IGSharp_Key_Delete value.</summary>
     Delete = unchecked((int)522),
+    /// <summary>Native IGSharp_Key_Backspace value.</summary>
     Backspace = unchecked((int)523),
+    /// <summary>Native IGSharp_Key_Space value.</summary>
     Space = unchecked((int)524),
+    /// <summary>Native IGSharp_Key_Enter value.</summary>
     Enter = unchecked((int)525),
+    /// <summary>Native IGSharp_Key_Escape value.</summary>
     Escape = unchecked((int)526),
+    /// <summary>Native IGSharp_Key_LeftCtrl value.</summary>
     LeftCtrl = unchecked((int)527),
+    /// <summary>Native IGSharp_Key_LeftShift value.</summary>
     LeftShift = unchecked((int)528),
+    /// <summary>Native IGSharp_Key_LeftAlt value.</summary>
     LeftAlt = unchecked((int)529),
+    /// <summary>Native IGSharp_Key_LeftSuper value.</summary>
     LeftSuper = unchecked((int)530),
+    /// <summary>Native IGSharp_Key_RightCtrl value.</summary>
     RightCtrl = unchecked((int)531),
+    /// <summary>Native IGSharp_Key_RightShift value.</summary>
     RightShift = unchecked((int)532),
+    /// <summary>Native IGSharp_Key_RightAlt value.</summary>
     RightAlt = unchecked((int)533),
+    /// <summary>Native IGSharp_Key_RightSuper value.</summary>
     RightSuper = unchecked((int)534),
+    /// <summary>Native IGSharp_Key_Menu value.</summary>
     Menu = unchecked((int)535),
+    /// <summary>Native IGSharp_Key_0 value.</summary>
     D0 = unchecked((int)536),
+    /// <summary>Native IGSharp_Key_1 value.</summary>
     D1 = unchecked((int)537),
+    /// <summary>Native IGSharp_Key_2 value.</summary>
     D2 = unchecked((int)538),
+    /// <summary>Native IGSharp_Key_3 value.</summary>
     D3 = unchecked((int)539),
+    /// <summary>Native IGSharp_Key_4 value.</summary>
     D4 = unchecked((int)540),
+    /// <summary>Native IGSharp_Key_5 value.</summary>
     D5 = unchecked((int)541),
+    /// <summary>Native IGSharp_Key_6 value.</summary>
     D6 = unchecked((int)542),
+    /// <summary>Native IGSharp_Key_7 value.</summary>
     D7 = unchecked((int)543),
+    /// <summary>Native IGSharp_Key_8 value.</summary>
     D8 = unchecked((int)544),
+    /// <summary>Native IGSharp_Key_9 value.</summary>
     D9 = unchecked((int)545),
+    /// <summary>Native IGSharp_Key_A value.</summary>
     A = unchecked((int)546),
+    /// <summary>Native IGSharp_Key_B value.</summary>
     B = unchecked((int)547),
+    /// <summary>Native IGSharp_Key_C value.</summary>
     C = unchecked((int)548),
+    /// <summary>Native IGSharp_Key_D value.</summary>
     D = unchecked((int)549),
+    /// <summary>Native IGSharp_Key_E value.</summary>
     E = unchecked((int)550),
+    /// <summary>Native IGSharp_Key_F value.</summary>
     F = unchecked((int)551),
+    /// <summary>Native IGSharp_Key_G value.</summary>
     G = unchecked((int)552),
+    /// <summary>Native IGSharp_Key_H value.</summary>
     H = unchecked((int)553),
+    /// <summary>Native IGSharp_Key_I value.</summary>
     I = unchecked((int)554),
+    /// <summary>Native IGSharp_Key_J value.</summary>
     J = unchecked((int)555),
+    /// <summary>Native IGSharp_Key_K value.</summary>
     K = unchecked((int)556),
+    /// <summary>Native IGSharp_Key_L value.</summary>
     L = unchecked((int)557),
+    /// <summary>Native IGSharp_Key_M value.</summary>
     M = unchecked((int)558),
+    /// <summary>Native IGSharp_Key_N value.</summary>
     N = unchecked((int)559),
+    /// <summary>Native IGSharp_Key_O value.</summary>
     O = unchecked((int)560),
+    /// <summary>Native IGSharp_Key_P value.</summary>
     P = unchecked((int)561),
+    /// <summary>Native IGSharp_Key_Q value.</summary>
     Q = unchecked((int)562),
+    /// <summary>Native IGSharp_Key_R value.</summary>
     R = unchecked((int)563),
+    /// <summary>Native IGSharp_Key_S value.</summary>
     S = unchecked((int)564),
+    /// <summary>Native IGSharp_Key_T value.</summary>
     T = unchecked((int)565),
+    /// <summary>Native IGSharp_Key_U value.</summary>
     U = unchecked((int)566),
+    /// <summary>Native IGSharp_Key_V value.</summary>
     V = unchecked((int)567),
+    /// <summary>Native IGSharp_Key_W value.</summary>
     W = unchecked((int)568),
+    /// <summary>Native IGSharp_Key_X value.</summary>
     X = unchecked((int)569),
+    /// <summary>Native IGSharp_Key_Y value.</summary>
     Y = unchecked((int)570),
+    /// <summary>Native IGSharp_Key_Z value.</summary>
     Z = unchecked((int)571),
+    /// <summary>Native IGSharp_Key_F1 value.</summary>
     F1 = unchecked((int)572),
+    /// <summary>Native IGSharp_Key_F2 value.</summary>
     F2 = unchecked((int)573),
+    /// <summary>Native IGSharp_Key_F3 value.</summary>
     F3 = unchecked((int)574),
+    /// <summary>Native IGSharp_Key_F4 value.</summary>
     F4 = unchecked((int)575),
+    /// <summary>Native IGSharp_Key_F5 value.</summary>
     F5 = unchecked((int)576),
+    /// <summary>Native IGSharp_Key_F6 value.</summary>
     F6 = unchecked((int)577),
+    /// <summary>Native IGSharp_Key_F7 value.</summary>
     F7 = unchecked((int)578),
+    /// <summary>Native IGSharp_Key_F8 value.</summary>
     F8 = unchecked((int)579),
+    /// <summary>Native IGSharp_Key_F9 value.</summary>
     F9 = unchecked((int)580),
+    /// <summary>Native IGSharp_Key_F10 value.</summary>
     F10 = unchecked((int)581),
+    /// <summary>Native IGSharp_Key_F11 value.</summary>
     F11 = unchecked((int)582),
+    /// <summary>Native IGSharp_Key_F12 value.</summary>
     F12 = unchecked((int)583),
+    /// <summary>Native IGSharp_Key_F13 value.</summary>
     F13 = unchecked((int)584),
+    /// <summary>Native IGSharp_Key_F14 value.</summary>
     F14 = unchecked((int)585),
+    /// <summary>Native IGSharp_Key_F15 value.</summary>
     F15 = unchecked((int)586),
+    /// <summary>Native IGSharp_Key_F16 value.</summary>
     F16 = unchecked((int)587),
+    /// <summary>Native IGSharp_Key_F17 value.</summary>
     F17 = unchecked((int)588),
+    /// <summary>Native IGSharp_Key_F18 value.</summary>
     F18 = unchecked((int)589),
+    /// <summary>Native IGSharp_Key_F19 value.</summary>
     F19 = unchecked((int)590),
+    /// <summary>Native IGSharp_Key_F20 value.</summary>
     F20 = unchecked((int)591),
+    /// <summary>Native IGSharp_Key_F21 value.</summary>
     F21 = unchecked((int)592),
+    /// <summary>Native IGSharp_Key_F22 value.</summary>
     F22 = unchecked((int)593),
+    /// <summary>Native IGSharp_Key_F23 value.</summary>
     F23 = unchecked((int)594),
+    /// <summary>Native IGSharp_Key_F24 value.</summary>
     F24 = unchecked((int)595),
+    /// <summary>Native IGSharp_Key_Apostrophe value.</summary>
     Apostrophe = unchecked((int)596),
+    /// <summary>Native IGSharp_Key_Comma value.</summary>
     Comma = unchecked((int)597),
+    /// <summary>Native IGSharp_Key_Minus value.</summary>
     Minus = unchecked((int)598),
+    /// <summary>Native IGSharp_Key_Period value.</summary>
     Period = unchecked((int)599),
+    /// <summary>Native IGSharp_Key_Slash value.</summary>
     Slash = unchecked((int)600),
+    /// <summary>Native IGSharp_Key_Semicolon value.</summary>
     Semicolon = unchecked((int)601),
+    /// <summary>Native IGSharp_Key_Equal value.</summary>
     Equal = unchecked((int)602),
+    /// <summary>Native IGSharp_Key_LeftBracket value.</summary>
     LeftBracket = unchecked((int)603),
+    /// <summary>Native IGSharp_Key_Backslash value.</summary>
     Backslash = unchecked((int)604),
+    /// <summary>Native IGSharp_Key_RightBracket value.</summary>
     RightBracket = unchecked((int)605),
+    /// <summary>Native IGSharp_Key_GraveAccent value.</summary>
     GraveAccent = unchecked((int)606),
+    /// <summary>Native IGSharp_Key_CapsLock value.</summary>
     CapsLock = unchecked((int)607),
+    /// <summary>Native IGSharp_Key_ScrollLock value.</summary>
     ScrollLock = unchecked((int)608),
+    /// <summary>Native IGSharp_Key_NumLock value.</summary>
     NumLock = unchecked((int)609),
+    /// <summary>Native IGSharp_Key_PrintScreen value.</summary>
     PrintScreen = unchecked((int)610),
+    /// <summary>Native IGSharp_Key_Pause value.</summary>
     Pause = unchecked((int)611),
+    /// <summary>Native IGSharp_Key_Keypad0 value.</summary>
     Keypad0 = unchecked((int)612),
+    /// <summary>Native IGSharp_Key_Keypad1 value.</summary>
     Keypad1 = unchecked((int)613),
+    /// <summary>Native IGSharp_Key_Keypad2 value.</summary>
     Keypad2 = unchecked((int)614),
+    /// <summary>Native IGSharp_Key_Keypad3 value.</summary>
     Keypad3 = unchecked((int)615),
+    /// <summary>Native IGSharp_Key_Keypad4 value.</summary>
     Keypad4 = unchecked((int)616),
+    /// <summary>Native IGSharp_Key_Keypad5 value.</summary>
     Keypad5 = unchecked((int)617),
+    /// <summary>Native IGSharp_Key_Keypad6 value.</summary>
     Keypad6 = unchecked((int)618),
+    /// <summary>Native IGSharp_Key_Keypad7 value.</summary>
     Keypad7 = unchecked((int)619),
+    /// <summary>Native IGSharp_Key_Keypad8 value.</summary>
     Keypad8 = unchecked((int)620),
+    /// <summary>Native IGSharp_Key_Keypad9 value.</summary>
     Keypad9 = unchecked((int)621),
+    /// <summary>Native IGSharp_Key_KeypadDecimal value.</summary>
     KeypadDecimal = unchecked((int)622),
+    /// <summary>Native IGSharp_Key_KeypadDivide value.</summary>
     KeypadDivide = unchecked((int)623),
+    /// <summary>Native IGSharp_Key_KeypadMultiply value.</summary>
     KeypadMultiply = unchecked((int)624),
+    /// <summary>Native IGSharp_Key_KeypadSubtract value.</summary>
     KeypadSubtract = unchecked((int)625),
+    /// <summary>Native IGSharp_Key_KeypadAdd value.</summary>
     KeypadAdd = unchecked((int)626),
+    /// <summary>Native IGSharp_Key_KeypadEnter value.</summary>
     KeypadEnter = unchecked((int)627),
+    /// <summary>Native IGSharp_Key_KeypadEqual value.</summary>
     KeypadEqual = unchecked((int)628),
+    /// <summary>Native IGSharp_Key_AppBack value.</summary>
     AppBack = unchecked((int)629),
+    /// <summary>Native IGSharp_Key_AppForward value.</summary>
     AppForward = unchecked((int)630),
+    /// <summary>Native IGSharp_Key_Oem102 value.</summary>
     Oem102 = unchecked((int)631),
+    /// <summary>Native IGSharp_Key_GamepadStart value.</summary>
     GamepadStart = unchecked((int)632),
+    /// <summary>Native IGSharp_Key_GamepadBack value.</summary>
     GamepadBack = unchecked((int)633),
+    /// <summary>Native IGSharp_Key_GamepadFaceLeft value.</summary>
     GamepadFaceLeft = unchecked((int)634),
+    /// <summary>Native IGSharp_Key_GamepadFaceRight value.</summary>
     GamepadFaceRight = unchecked((int)635),
+    /// <summary>Native IGSharp_Key_GamepadFaceUp value.</summary>
     GamepadFaceUp = unchecked((int)636),
+    /// <summary>Native IGSharp_Key_GamepadFaceDown value.</summary>
     GamepadFaceDown = unchecked((int)637),
+    /// <summary>Native IGSharp_Key_GamepadDpadLeft value.</summary>
     GamepadDpadLeft = unchecked((int)638),
+    /// <summary>Native IGSharp_Key_GamepadDpadRight value.</summary>
     GamepadDpadRight = unchecked((int)639),
+    /// <summary>Native IGSharp_Key_GamepadDpadUp value.</summary>
     GamepadDpadUp = unchecked((int)640),
+    /// <summary>Native IGSharp_Key_GamepadDpadDown value.</summary>
     GamepadDpadDown = unchecked((int)641),
+    /// <summary>Native IGSharp_Key_GamepadL1 value.</summary>
     GamepadL1 = unchecked((int)642),
+    /// <summary>Native IGSharp_Key_GamepadR1 value.</summary>
     GamepadR1 = unchecked((int)643),
+    /// <summary>Native IGSharp_Key_GamepadL2 value.</summary>
     GamepadL2 = unchecked((int)644),
+    /// <summary>Native IGSharp_Key_GamepadR2 value.</summary>
     GamepadR2 = unchecked((int)645),
+    /// <summary>Native IGSharp_Key_GamepadL3 value.</summary>
     GamepadL3 = unchecked((int)646),
+    /// <summary>Native IGSharp_Key_GamepadR3 value.</summary>
     GamepadR3 = unchecked((int)647),
+    /// <summary>Native IGSharp_Key_GamepadLStickLeft value.</summary>
     GamepadLStickLeft = unchecked((int)648),
+    /// <summary>Native IGSharp_Key_GamepadLStickRight value.</summary>
     GamepadLStickRight = unchecked((int)649),
+    /// <summary>Native IGSharp_Key_GamepadLStickUp value.</summary>
     GamepadLStickUp = unchecked((int)650),
+    /// <summary>Native IGSharp_Key_GamepadLStickDown value.</summary>
     GamepadLStickDown = unchecked((int)651),
+    /// <summary>Native IGSharp_Key_GamepadRStickLeft value.</summary>
     GamepadRStickLeft = unchecked((int)652),
+    /// <summary>Native IGSharp_Key_GamepadRStickRight value.</summary>
     GamepadRStickRight = unchecked((int)653),
+    /// <summary>Native IGSharp_Key_GamepadRStickUp value.</summary>
     GamepadRStickUp = unchecked((int)654),
+    /// <summary>Native IGSharp_Key_GamepadRStickDown value.</summary>
     GamepadRStickDown = unchecked((int)655),
+    /// <summary>Native IGSharp_Key_MouseLeft value.</summary>
     MouseLeft = unchecked((int)656),
+    /// <summary>Native IGSharp_Key_MouseRight value.</summary>
     MouseRight = unchecked((int)657),
+    /// <summary>Native IGSharp_Key_MouseMiddle value.</summary>
     MouseMiddle = unchecked((int)658),
+    /// <summary>Native IGSharp_Key_MouseX1 value.</summary>
     MouseX1 = unchecked((int)659),
+    /// <summary>Native IGSharp_Key_MouseX2 value.</summary>
     MouseX2 = unchecked((int)660),
+    /// <summary>Native IGSharp_Key_MouseWheelX value.</summary>
     MouseWheelX = unchecked((int)661),
+    /// <summary>Native IGSharp_Key_MouseWheelY value.</summary>
     MouseWheelY = unchecked((int)662),
+    /// <summary>Native IGSharp_Key_ReservedForModCtrl value.</summary>
     ReservedForModCtrl = unchecked((int)663),
+    /// <summary>Native IGSharp_Key_ReservedForModShift value.</summary>
     ReservedForModShift = unchecked((int)664),
+    /// <summary>Native IGSharp_Key_ReservedForModAlt value.</summary>
     ReservedForModAlt = unchecked((int)665),
+    /// <summary>Native IGSharp_Key_ReservedForModSuper value.</summary>
     ReservedForModSuper = unchecked((int)666),
+    /// <summary>Native IGSharp_Key_NamedKey_END value.</summary>
     NamedKey_END = unchecked((int)667),
+    /// <summary>Native IGSharp_Key_NamedKey_COUNT value.</summary>
     NamedKey_COUNT = unchecked((int)155),
+    /// <summary>Native IGSharp_Mod_None value.</summary>
     ModNone = unchecked((int)0),
+    /// <summary>Native IGSharp_Mod_Ctrl value.</summary>
     ModCtrl = unchecked((int)4096),
+    /// <summary>Native IGSharp_Mod_Shift value.</summary>
     ModShift = unchecked((int)8192),
+    /// <summary>Native IGSharp_Mod_Alt value.</summary>
     ModAlt = unchecked((int)16384),
+    /// <summary>Native IGSharp_Mod_Super value.</summary>
     ModSuper = unchecked((int)32768),
+    /// <summary>Native IGSharp_Mod_Mask_ value.</summary>
     ModMask_ = unchecked((int)61440),
 }
+/// <summary>Dear ImGui ListClipperFlags values.</summary>
 [Flags]
 public enum ListClipperFlags : int
 {
+    /// <summary>Native IGSharp_ListClipperFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>[Internal] Disabled modifying table row counters.</summary>
     NoSetTableRowCounters = unchecked((int)1),
 }
+/// <summary>Dear ImGui MouseButton values.</summary>
 public enum MouseButton : int
 {
+    /// <summary>Native IGSharp_MouseButton_Left value.</summary>
     Left = unchecked((int)0),
+    /// <summary>Native IGSharp_MouseButton_Right value.</summary>
     Right = unchecked((int)1),
+    /// <summary>Native IGSharp_MouseButton_Middle value.</summary>
     Middle = unchecked((int)2),
+    /// <summary>Native IGSharp_MouseButton_COUNT value.</summary>
     COUNT = unchecked((int)5),
 }
+/// <summary>Dear ImGui MouseCursor values.</summary>
 public enum MouseCursor : int
 {
+    /// <summary>Native IGSharp_MouseCursor_None value.</summary>
     None = unchecked((int)-1),
+    /// <summary>Native IGSharp_MouseCursor_Arrow value.</summary>
     Arrow = unchecked((int)0),
+    /// <summary>Native IGSharp_MouseCursor_TextInput value.</summary>
     TextInput = unchecked((int)1),
+    /// <summary>Native IGSharp_MouseCursor_ResizeAll value.</summary>
     ResizeAll = unchecked((int)2),
+    /// <summary>Native IGSharp_MouseCursor_ResizeNS value.</summary>
     ResizeNS = unchecked((int)3),
+    /// <summary>Native IGSharp_MouseCursor_ResizeEW value.</summary>
     ResizeEW = unchecked((int)4),
+    /// <summary>Native IGSharp_MouseCursor_ResizeNESW value.</summary>
     ResizeNESW = unchecked((int)5),
+    /// <summary>Native IGSharp_MouseCursor_ResizeNWSE value.</summary>
     ResizeNWSE = unchecked((int)6),
+    /// <summary>Native IGSharp_MouseCursor_Hand value.</summary>
     Hand = unchecked((int)7),
+    /// <summary>Native IGSharp_MouseCursor_Wait value.</summary>
     Wait = unchecked((int)8),
+    /// <summary>Native IGSharp_MouseCursor_Progress value.</summary>
     Progress = unchecked((int)9),
+    /// <summary>Native IGSharp_MouseCursor_NotAllowed value.</summary>
     NotAllowed = unchecked((int)10),
+    /// <summary>Native IGSharp_MouseCursor_COUNT value.</summary>
     COUNT = unchecked((int)11),
 }
+/// <summary>Dear ImGui MouseSource values.</summary>
 public enum MouseSource : int
 {
+    /// <summary>Input is coming from an actual mouse.</summary>
     Mouse = unchecked((int)0),
+    /// <summary>Native IGSharp_MouseSource_TouchScreen value.</summary>
     TouchScreen = unchecked((int)1),
+    /// <summary>Native IGSharp_MouseSource_Pen value.</summary>
     Pen = unchecked((int)2),
+    /// <summary>Native IGSharp_MouseSource_COUNT value.</summary>
     COUNT = unchecked((int)3),
 }
+/// <summary>Dear ImGui MultiSelectFlags values.</summary>
 [Flags]
 public enum MultiSelectFlags : int
 {
+    /// <summary>Native IGSharp_MultiSelectFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Disable selecting more than one item.</summary>
     SingleSelect = unchecked((int)1),
+    /// <summary>Disable Ctrl+A shortcut to select all.</summary>
     NoSelectAll = unchecked((int)2),
+    /// <summary>Disable Shift+selection mouse/keyboard support.</summary>
     NoRangeSelect = unchecked((int)4),
+    /// <summary>Disable selecting items when navigating.</summary>
     NoAutoSelect = unchecked((int)8),
+    /// <summary>Disable clearing selection when navigating or selecting another one.</summary>
     NoAutoClear = unchecked((int)16),
+    /// <summary>Disable clearing selection when clicking/selecting an already selected item.</summary>
     NoAutoClearOnReselect = unchecked((int)32),
+    /// <summary>Enable box-selection with same width and same x pos items.</summary>
     BoxSelect1d = unchecked((int)64),
+    /// <summary>Enable box-selection with varying width or varying x pos items support.</summary>
     BoxSelect2d = unchecked((int)128),
+    /// <summary>Disable scrolling when box-selecting and moving mouse near edges of scope.</summary>
     BoxSelectNoScroll = unchecked((int)256),
+    /// <summary>Clear selection when pressing Escape while scope is focused.</summary>
     ClearOnEscape = unchecked((int)512),
+    /// <summary>Clear selection when clicking on empty location within scope.</summary>
     ClearOnClickVoid = unchecked((int)1024),
+    /// <summary>Scope for _BoxSelect and _ClearOnClickVoid is whole window (Default).</summary>
     ScopeWindow = unchecked((int)2048),
+    /// <summary>Scope for _BoxSelect and _ClearOnClickVoid is rectangle encompassing BeginMultiSelect()/EndMultiSelect().</summary>
     ScopeRect = unchecked((int)4096),
+    /// <summary>Apply selection on mouse down when clicking on unselected item, on mouse up when clicking on selected item. (Default)</summary>
     SelectOnAuto = unchecked((int)8192),
+    /// <summary>Apply selection on mouse down when clicking on any items.</summary>
     SelectOnClickAlways = unchecked((int)16384),
+    /// <summary>Apply selection on mouse release when clicking an unselected item.</summary>
     SelectOnClickRelease = unchecked((int)32768),
+    /// <summary>[Temporary] Enable navigation wrapping on X axis.</summary>
     NavWrapX = unchecked((int)65536),
+    /// <summary>Disable default right-click processing.</summary>
     NoSelectOnRightClick = unchecked((int)131072),
+    /// <summary>Native IGSharp_MultiSelectFlags_SelectOnMask_ value.</summary>
     SelectOnMask_ = unchecked((int)57344),
 }
+/// <summary>Dear ImGui PopupFlags values.</summary>
 [Flags]
 public enum PopupFlags : int
 {
+    /// <summary>Native IGSharp_PopupFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>For BeginPopupContext*(): open on Left Mouse release. Only one button allowed!</summary>
     MouseButtonLeft = unchecked((int)4),
+    /// <summary>For BeginPopupContext*(): open on Right Mouse release. Only one button allowed! (default)</summary>
     MouseButtonRight = unchecked((int)8),
+    /// <summary>For BeginPopupContext*(): open on Middle Mouse release. Only one button allowed!</summary>
     MouseButtonMiddle = unchecked((int)12),
+    /// <summary>For OpenPopup*(), BeginPopupContext*(): don&#x27;t reopen same popup if already open (won&#x27;t reposition, won&#x27;t reinitialize navigation)</summary>
     NoReopen = unchecked((int)32),
+    /// <summary>For OpenPopup*(), BeginPopupContext*(): don&#x27;t open if there&#x27;s already a popup at the same level of the popup stack</summary>
     NoOpenOverExistingPopup = unchecked((int)128),
+    /// <summary>For BeginPopupContextWindow(): don&#x27;t return true when hovering items, only when hovering empty space</summary>
     NoOpenOverItems = unchecked((int)256),
+    /// <summary>For IsPopupOpen(): ignore the ImGuiID parameter and test for any popup.</summary>
     AnyPopupId = unchecked((int)1024),
+    /// <summary>For IsPopupOpen(): search/test at any level of the popup stack (default test in the current level)</summary>
     AnyPopupLevel = unchecked((int)2048),
+    /// <summary>Native IGSharp_PopupFlags_AnyPopup value.</summary>
     AnyPopup = unchecked((int)3072),
+    /// <summary>[Internal]</summary>
     MouseButtonShift_ = unchecked((int)2),
+    /// <summary>[Internal]</summary>
     MouseButtonMask_ = unchecked((int)12),
+    /// <summary>[Internal] Reserve legacy bits 0-1 to detect incorrectly passing 1 or 2 to the function.</summary>
     InvalidMask_ = unchecked((int)3),
 }
+/// <summary>Dear ImGui SelectableFlags values.</summary>
 [Flags]
 public enum SelectableFlags : int
 {
+    /// <summary>Native IGSharp_SelectableFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Clicking this doesn&#x27;t close parent popup window (overrides ImGuiItemFlags_AutoClosePopups)</summary>
     NoAutoClosePopups = unchecked((int)1),
+    /// <summary>Frame will span all columns of its container table (text will still fit in current column)</summary>
     SpanAllColumns = unchecked((int)2),
+    /// <summary>Generate press events on double clicks too</summary>
     AllowDoubleClick = unchecked((int)4),
+    /// <summary>Cannot be selected, display grayed out text</summary>
     Disabled = unchecked((int)8),
+    /// <summary>Hit testing will allow subsequent widgets to overlap this one</summary>
     AllowOverlap = unchecked((int)16),
+    /// <summary>Make the item be displayed as if it is hovered</summary>
     Highlight = unchecked((int)32),
+    /// <summary>Auto-select when moved into, unless Ctrl is held</summary>
     SelectOnNav = unchecked((int)64),
 }
+/// <summary>Dear ImGui SelectionRequestType values.</summary>
 public enum SelectionRequestType : int
 {
+    /// <summary>Native IGSharp_SelectionRequestType_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Native IGSharp_SelectionRequestType_SetAll value.</summary>
     SetAll = unchecked((int)1),
+    /// <summary>Native IGSharp_SelectionRequestType_SetRange value.</summary>
     SetRange = unchecked((int)2),
 }
+/// <summary>Dear ImGui SliderFlags values.</summary>
 [Flags]
 public enum SliderFlags : int
 {
+    /// <summary>Native IGSharp_SliderFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Make the widget logarithmic (linear otherwise).</summary>
     Logarithmic = unchecked((int)32),
+    /// <summary>Disable rounding underlying value to match precision of the display format string.</summary>
     NoRoundToFormat = unchecked((int)64),
+    /// <summary>Disable Ctrl+Click or Enter key allowing to input text directly into the widget.</summary>
     NoInput = unchecked((int)128),
+    /// <summary>Enable wrapping around from max to min and from min to max (DragXXX() only for now).</summary>
     WrapAround = unchecked((int)256),
+    /// <summary>Clamp value to min/max bounds when input manually with Ctrl+Click.</summary>
     ClampOnInput = unchecked((int)512),
+    /// <summary>Clamp even if min==max==0.0f.</summary>
     ClampZeroRange = unchecked((int)1024),
+    /// <summary>Disable keyboard modifiers altering tweak speed.</summary>
     NoSpeedTweaks = unchecked((int)2048),
+    /// <summary>DragScalarN(), SliderScalarN(): Draw R/G/B/A color markers on each component.</summary>
     ColorMarkers = unchecked((int)4096),
+    /// <summary>Native IGSharp_SliderFlags_AlwaysClamp value.</summary>
     AlwaysClamp = unchecked((int)1536),
+    /// <summary>[Internal] Bits used to detect a miscast &#x27;float power&#x27; legacy argument.</summary>
     InvalidMask_ = unchecked((int)1879048207),
 }
+/// <summary>Dear ImGui SortDirection values.</summary>
 public enum SortDirection : int
 {
+    /// <summary>Native IGSharp_SortDirection_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Ascending = 0-&gt;9, A-&gt;Z etc.</summary>
     Ascending = unchecked((int)1),
+    /// <summary>Descending = 9-&gt;0, Z-&gt;A etc.</summary>
     Descending = unchecked((int)2),
 }
+/// <summary>Dear ImGui StyleVar values.</summary>
 public enum StyleVar : int
 {
+    /// <summary>Native IGSharp_StyleVar_Alpha value.</summary>
     Alpha = unchecked((int)0),
+    /// <summary>Native IGSharp_StyleVar_DisabledAlpha value.</summary>
     DisabledAlpha = unchecked((int)1),
+    /// <summary>Native IGSharp_StyleVar_WindowPadding value.</summary>
     WindowPadding = unchecked((int)2),
+    /// <summary>Native IGSharp_StyleVar_WindowRounding value.</summary>
     WindowRounding = unchecked((int)3),
+    /// <summary>Native IGSharp_StyleVar_WindowBorderSize value.</summary>
     WindowBorderSize = unchecked((int)4),
+    /// <summary>Native IGSharp_StyleVar_WindowMinSize value.</summary>
     WindowMinSize = unchecked((int)5),
+    /// <summary>Native IGSharp_StyleVar_WindowTitleAlign value.</summary>
     WindowTitleAlign = unchecked((int)6),
+    /// <summary>Native IGSharp_StyleVar_ChildRounding value.</summary>
     ChildRounding = unchecked((int)7),
+    /// <summary>Native IGSharp_StyleVar_ChildBorderSize value.</summary>
     ChildBorderSize = unchecked((int)8),
+    /// <summary>Native IGSharp_StyleVar_PopupRounding value.</summary>
     PopupRounding = unchecked((int)9),
+    /// <summary>Native IGSharp_StyleVar_PopupBorderSize value.</summary>
     PopupBorderSize = unchecked((int)10),
+    /// <summary>Native IGSharp_StyleVar_FramePadding value.</summary>
     FramePadding = unchecked((int)11),
+    /// <summary>Native IGSharp_StyleVar_FrameRounding value.</summary>
     FrameRounding = unchecked((int)12),
+    /// <summary>Native IGSharp_StyleVar_FrameBorderSize value.</summary>
     FrameBorderSize = unchecked((int)13),
+    /// <summary>Native IGSharp_StyleVar_ItemSpacing value.</summary>
     ItemSpacing = unchecked((int)14),
+    /// <summary>Native IGSharp_StyleVar_ItemInnerSpacing value.</summary>
     ItemInnerSpacing = unchecked((int)15),
+    /// <summary>Native IGSharp_StyleVar_IndentSpacing value.</summary>
     IndentSpacing = unchecked((int)16),
+    /// <summary>Native IGSharp_StyleVar_CellPadding value.</summary>
     CellPadding = unchecked((int)17),
+    /// <summary>Native IGSharp_StyleVar_ScrollbarSize value.</summary>
     ScrollbarSize = unchecked((int)18),
+    /// <summary>Native IGSharp_StyleVar_ScrollbarRounding value.</summary>
     ScrollbarRounding = unchecked((int)19),
+    /// <summary>Native IGSharp_StyleVar_ScrollbarPadding value.</summary>
     ScrollbarPadding = unchecked((int)20),
+    /// <summary>Native IGSharp_StyleVar_GrabMinSize value.</summary>
     GrabMinSize = unchecked((int)21),
+    /// <summary>Native IGSharp_StyleVar_GrabRounding value.</summary>
     GrabRounding = unchecked((int)22),
+    /// <summary>Native IGSharp_StyleVar_ImageRounding value.</summary>
     ImageRounding = unchecked((int)23),
+    /// <summary>Native IGSharp_StyleVar_ImageBorderSize value.</summary>
     ImageBorderSize = unchecked((int)24),
+    /// <summary>Native IGSharp_StyleVar_TabRounding value.</summary>
     TabRounding = unchecked((int)25),
+    /// <summary>Native IGSharp_StyleVar_TabBorderSize value.</summary>
     TabBorderSize = unchecked((int)26),
+    /// <summary>Native IGSharp_StyleVar_TabMinWidthBase value.</summary>
     TabMinWidthBase = unchecked((int)27),
+    /// <summary>Native IGSharp_StyleVar_TabMinWidthShrink value.</summary>
     TabMinWidthShrink = unchecked((int)28),
+    /// <summary>Native IGSharp_StyleVar_TabBarBorderSize value.</summary>
     TabBarBorderSize = unchecked((int)29),
+    /// <summary>Native IGSharp_StyleVar_TabBarOverlineSize value.</summary>
     TabBarOverlineSize = unchecked((int)30),
+    /// <summary>Native IGSharp_StyleVar_TableAngledHeadersAngle value.</summary>
     TableAngledHeadersAngle = unchecked((int)31),
+    /// <summary>Native IGSharp_StyleVar_TableAngledHeadersTextAlign value.</summary>
     TableAngledHeadersTextAlign = unchecked((int)32),
+    /// <summary>Native IGSharp_StyleVar_TreeLinesSize value.</summary>
     TreeLinesSize = unchecked((int)33),
+    /// <summary>Native IGSharp_StyleVar_TreeLinesRounding value.</summary>
     TreeLinesRounding = unchecked((int)34),
+    /// <summary>Native IGSharp_StyleVar_MenuItemRounding value.</summary>
     MenuItemRounding = unchecked((int)35),
+    /// <summary>Native IGSharp_StyleVar_SelectableRounding value.</summary>
     SelectableRounding = unchecked((int)36),
+    /// <summary>Native IGSharp_StyleVar_DragDropTargetRounding value.</summary>
     DragDropTargetRounding = unchecked((int)37),
+    /// <summary>Native IGSharp_StyleVar_ButtonTextAlign value.</summary>
     ButtonTextAlign = unchecked((int)38),
+    /// <summary>Native IGSharp_StyleVar_SelectableTextAlign value.</summary>
     SelectableTextAlign = unchecked((int)39),
+    /// <summary>Native IGSharp_StyleVar_SeparatorSize value.</summary>
     SeparatorSize = unchecked((int)40),
+    /// <summary>Native IGSharp_StyleVar_SeparatorTextBorderSize value.</summary>
     SeparatorTextBorderSize = unchecked((int)41),
+    /// <summary>Native IGSharp_StyleVar_SeparatorTextAlign value.</summary>
     SeparatorTextAlign = unchecked((int)42),
+    /// <summary>Native IGSharp_StyleVar_SeparatorTextPadding value.</summary>
     SeparatorTextPadding = unchecked((int)43),
+    /// <summary>Native IGSharp_StyleVar_COUNT value.</summary>
     COUNT = unchecked((int)44),
 }
+/// <summary>Dear ImGui TabBarFlags values.</summary>
 [Flags]
 public enum TabBarFlags : int
 {
+    /// <summary>Native IGSharp_TabBarFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Allow manually dragging tabs to re-order them + New tabs are appended at the end of list</summary>
     Reorderable = unchecked((int)1),
+    /// <summary>Automatically select new tabs when they appear</summary>
     AutoSelectNewTabs = unchecked((int)2),
+    /// <summary>Disable buttons to open the tab list popup</summary>
     TabListPopupButton = unchecked((int)4),
+    /// <summary>Disable behavior of closing tabs (that are submitted with p_open != NULL) with middle mouse button.</summary>
     NoCloseWithMiddleMouseButton = unchecked((int)8),
+    /// <summary>Disable scrolling buttons (apply when fitting policy is IGSharp_TabBarFlags_FittingPolicyScroll)</summary>
     NoTabListScrollingButtons = unchecked((int)16),
+    /// <summary>Disable tooltips when hovering a tab</summary>
     NoTooltip = unchecked((int)32),
+    /// <summary>Draw selected overline markers over selected tab</summary>
     DrawSelectedOverline = unchecked((int)64),
+    /// <summary>Shrink down tabs when they don&#x27;t fit, until width is style.TabMinWidthShrink, then enable scrolling buttons.</summary>
     FittingPolicyMixed = unchecked((int)128),
+    /// <summary>Shrink down tabs when they don&#x27;t fit</summary>
     FittingPolicyShrink = unchecked((int)256),
+    /// <summary>Enable scrolling buttons when tabs don&#x27;t fit</summary>
     FittingPolicyScroll = unchecked((int)512),
+    /// <summary>Native IGSharp_TabBarFlags_FittingPolicyMask_ value.</summary>
     FittingPolicyMask_ = unchecked((int)896),
+    /// <summary>Native IGSharp_TabBarFlags_FittingPolicyDefault_ value.</summary>
     FittingPolicyDefault_ = unchecked((int)128),
 }
+/// <summary>Dear ImGui TabItemFlags values.</summary>
 [Flags]
 public enum TabItemFlags : int
 {
+    /// <summary>Native IGSharp_TabItemFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Native IGSharp_TabItemFlags_UnsavedDocument value.</summary>
     UnsavedDocument = unchecked((int)1),
+    /// <summary>Native IGSharp_TabItemFlags_SetSelected value.</summary>
     SetSelected = unchecked((int)2),
+    /// <summary>Native IGSharp_TabItemFlags_NoCloseWithMiddleMouseButton value.</summary>
     NoCloseWithMiddleMouseButton = unchecked((int)4),
+    /// <summary>Native IGSharp_TabItemFlags_NoPushId value.</summary>
     NoPushId = unchecked((int)8),
+    /// <summary>Native IGSharp_TabItemFlags_NoTooltip value.</summary>
     NoTooltip = unchecked((int)16),
+    /// <summary>Native IGSharp_TabItemFlags_NoReorder value.</summary>
     NoReorder = unchecked((int)32),
+    /// <summary>Native IGSharp_TabItemFlags_Leading value.</summary>
     Leading = unchecked((int)64),
+    /// <summary>Native IGSharp_TabItemFlags_Trailing value.</summary>
     Trailing = unchecked((int)128),
+    /// <summary>Native IGSharp_TabItemFlags_NoAssumedClosure value.</summary>
     NoAssumedClosure = unchecked((int)256),
 }
+/// <summary>Dear ImGui TableBgTarget values.</summary>
 public enum TableBgTarget : int
 {
+    /// <summary>Native IGSharp_TableBgTarget_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Set row background color 0 (generally used for background, automatically set when ImGuiTableFlags_RowBg is used)</summary>
     RowBg0 = unchecked((int)1),
+    /// <summary>Set row background color 1 (generally used for selection marking)</summary>
     RowBg1 = unchecked((int)2),
+    /// <summary>Set cell background color (top-most color)</summary>
     CellBg = unchecked((int)3),
 }
+/// <summary>Dear ImGui TableColumnFlags values.</summary>
 [Flags]
 public enum TableColumnFlags : int
 {
+    /// <summary>Native IGSharp_TableColumnFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Overriding/master disable flag: hide column, won&#x27;t show in context menu (unlike calling TableSetColumnEnabled() which manipulates the user accessible state)</summary>
     Disabled = unchecked((int)1),
+    /// <summary>Default as a hidden/disabled column.</summary>
     DefaultHide = unchecked((int)2),
+    /// <summary>Default as a sorting column.</summary>
     DefaultSort = unchecked((int)4),
+    /// <summary>Column will stretch. Preferable with horizontal scrolling disabled (default if table sizing policy is _SizingStretchSame or _SizingStretchProp).</summary>
     WidthStretch = unchecked((int)8),
+    /// <summary>Column will not stretch. Preferable with horizontal scrolling enabled (default if table sizing policy is _SizingFixedFit and table is resizable).</summary>
     WidthFixed = unchecked((int)16),
+    /// <summary>Disable manual resizing.</summary>
     NoResize = unchecked((int)32),
+    /// <summary>Disable manual reordering this column, this will also prevent other columns from crossing over this column.</summary>
     NoReorder = unchecked((int)64),
+    /// <summary>Disable ability to hide/disable this column.</summary>
     NoHide = unchecked((int)128),
+    /// <summary>Disable clipping for this column (all NoClip columns will render in a same draw command).</summary>
     NoClip = unchecked((int)256),
+    /// <summary>Disable ability to sort on this field (even if ImGuiTableFlags_Sortable is set on the table).</summary>
     NoSort = unchecked((int)512),
+    /// <summary>Disable ability to sort in the ascending direction.</summary>
     NoSortAscending = unchecked((int)1024),
+    /// <summary>Disable ability to sort in the descending direction.</summary>
     NoSortDescending = unchecked((int)2048),
+    /// <summary>TableHeadersRow() will submit an empty label for this column. Convenient for some small columns. Name will still appear in context menu or in angled headers. You may append into this cell by calling TableSetColumnIndex() right after the TableHeadersRow() call.</summary>
     NoHeaderLabel = unchecked((int)4096),
+    /// <summary>Disable header text width contribution to automatic column width.</summary>
     NoHeaderWidth = unchecked((int)8192),
+    /// <summary>Make the initial sort direction Ascending when first sorting on this column (default).</summary>
     PreferSortAscending = unchecked((int)16384),
+    /// <summary>Make the initial sort direction Descending when first sorting on this column.</summary>
     PreferSortDescending = unchecked((int)32768),
+    /// <summary>Use current Indent value when entering cell (default for column 0).</summary>
     IndentEnable = unchecked((int)65536),
+    /// <summary>Ignore current Indent value when entering cell (default for columns &gt; 0). Indentation changes _within_ the cell will still be honored.</summary>
     IndentDisable = unchecked((int)131072),
+    /// <summary>TableHeadersRow() will submit an angled header row for this column. Note this will add an extra row.</summary>
     AngledHeader = unchecked((int)262144),
+    /// <summary>Status: is enabled == not hidden by user/api (referred to as &quot;Hide&quot; in _DefaultHide and _NoHide) flags.</summary>
     IsEnabled = unchecked((int)16777216),
+    /// <summary>Status: is visible == is enabled AND not clipped by scrolling.</summary>
     IsVisible = unchecked((int)33554432),
+    /// <summary>Status: is currently part of the sort specs</summary>
     IsSorted = unchecked((int)67108864),
+    /// <summary>Status: is hovered by mouse</summary>
     IsHovered = unchecked((int)134217728),
 }
+/// <summary>Dear ImGui TableFlags values.</summary>
 [Flags]
 public enum TableFlags : int
 {
+    /// <summary>Native IGSharp_TableFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Enable resizing columns.</summary>
     Resizable = unchecked((int)1),
+    /// <summary>Enable reordering columns in header row.</summary>
     Reorderable = unchecked((int)2),
+    /// <summary>Enable hiding/disabling columns in context menu.</summary>
     Hideable = unchecked((int)4),
+    /// <summary>Enable sorting. Call TableGetSortSpecs() to obtain sort specs.</summary>
     Sortable = unchecked((int)8),
+    /// <summary>Disable persisting columns order, width, visibility and sort settings in the .ini file.</summary>
     NoSavedSettings = unchecked((int)16),
+    /// <summary>Right-click on columns body/contents will also display table context menu.</summary>
     ContextMenuInBody = unchecked((int)32),
+    /// <summary>Set each RowBg color with ImGuiCol_TableRowBg or ImGuiCol_TableRowBgAlt.</summary>
     RowBg = unchecked((int)64),
+    /// <summary>Draw horizontal borders between rows.</summary>
     BordersInnerH = unchecked((int)128),
+    /// <summary>Draw horizontal borders at the top and bottom.</summary>
     BordersOuterH = unchecked((int)256),
+    /// <summary>Draw vertical borders between columns.</summary>
     BordersInnerV = unchecked((int)512),
+    /// <summary>Draw vertical borders on the left and right sides.</summary>
     BordersOuterV = unchecked((int)1024),
+    /// <summary>Draw horizontal borders.</summary>
     BordersH = unchecked((int)384),
+    /// <summary>Draw vertical borders.</summary>
     BordersV = unchecked((int)1536),
+    /// <summary>Draw inner borders.</summary>
     BordersInner = unchecked((int)640),
+    /// <summary>Draw outer borders.</summary>
     BordersOuter = unchecked((int)1280),
+    /// <summary>Draw all borders.</summary>
     Borders = unchecked((int)1920),
+    /// <summary>[ALPHA] Disable vertical borders in columns Body (borders will always appear in Headers).</summary>
     NoBordersInBody = unchecked((int)2048),
+    /// <summary>[ALPHA] Disable vertical borders in columns Body until hovered for resize.</summary>
     NoBordersInBodyUntilResize = unchecked((int)4096),
+    /// <summary>Columns default to _WidthFixed or _WidthAuto, matching contents width.</summary>
     SizingFixedFit = unchecked((int)8192),
+    /// <summary>Columns default to _WidthFixed or _WidthAuto, matching the maximum contents width of all columns.</summary>
     SizingFixedSame = unchecked((int)16384),
+    /// <summary>Columns default to _WidthStretch with default weights proportional to each columns contents widths.</summary>
     SizingStretchProp = unchecked((int)24576),
+    /// <summary>Columns default to _WidthStretch with default weights all equal.</summary>
     SizingStretchSame = unchecked((int)32768),
+    /// <summary>Make outer width auto-fit to columns, overriding outer_size.x value.</summary>
     NoHostExtendX = unchecked((int)65536),
+    /// <summary>Make outer height stop exactly at outer_size.y.</summary>
     NoHostExtendY = unchecked((int)131072),
+    /// <summary>Disable keeping column always minimally visible when ScrollX is off.</summary>
     NoKeepColumnsVisible = unchecked((int)262144),
+    /// <summary>Disable distributing remainder width to stretched columns.</summary>
     PreciseWidths = unchecked((int)524288),
+    /// <summary>Disable clipping rectangle for every individual columns.</summary>
     NoClip = unchecked((int)1048576),
+    /// <summary>Default if BordersOuterV is on. Enable outermost padding.</summary>
     PadOuterX = unchecked((int)2097152),
+    /// <summary>Default if BordersOuterV is off. Disable outermost padding.</summary>
     NoPadOuterX = unchecked((int)4194304),
+    /// <summary>Disable inner padding between columns.</summary>
     NoPadInnerX = unchecked((int)8388608),
+    /// <summary>Enable horizontal scrolling. Require &#x27;outer_size&#x27; parameter of BeginTable() to specify the container size.</summary>
     ScrollX = unchecked((int)16777216),
+    /// <summary>Enable vertical scrolling.</summary>
     ScrollY = unchecked((int)33554432),
+    /// <summary>Hold shift when clicking headers to sort on multiple column.</summary>
     SortMulti = unchecked((int)67108864),
+    /// <summary>Allow no sorting, disable default sorting.</summary>
     SortTristate = unchecked((int)134217728),
+    /// <summary>Highlight column headers when hovered.</summary>
     HighlightHoveredColumn = unchecked((int)268435456),
 }
+/// <summary>Dear ImGui TableRowFlags values.</summary>
 [Flags]
 public enum TableRowFlags : int
 {
+    /// <summary>Native IGSharp_TableRowFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Identify header row</summary>
     Headers = unchecked((int)1),
 }
+/// <summary>Dear ImGui TextureFormat values.</summary>
 public enum TextureFormat : int
 {
+    /// <summary>Native IGSharp_TextureFormat_RGBA32 value.</summary>
     RGBA32 = unchecked((int)0),
+    /// <summary>Native IGSharp_TextureFormat_Alpha8 value.</summary>
     Alpha8 = unchecked((int)1),
 }
+/// <summary>Dear ImGui TextureStatus values.</summary>
 public enum TextureStatus : int
 {
+    /// <summary>Native IGSharp_TextureStatus_OK value.</summary>
     OK = unchecked((int)0),
+    /// <summary>Native IGSharp_TextureStatus_Destroyed value.</summary>
     Destroyed = unchecked((int)1),
+    /// <summary>Native IGSharp_TextureStatus_WantCreate value.</summary>
     WantCreate = unchecked((int)2),
+    /// <summary>Native IGSharp_TextureStatus_WantUpdates value.</summary>
     WantUpdates = unchecked((int)3),
+    /// <summary>Native IGSharp_TextureStatus_WantDestroy value.</summary>
     WantDestroy = unchecked((int)4),
 }
+/// <summary>Dear ImGui TreeNodeFlags values.</summary>
 [Flags]
 public enum TreeNodeFlags : int
 {
+    /// <summary>Native IGSharp_TreeNodeFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Draw as selected</summary>
     Selected = unchecked((int)1),
+    /// <summary>Draw frame with background (e.g. for CollapsingHeader)</summary>
     Framed = unchecked((int)2),
+    /// <summary>Hit testing will allow subsequent widgets to overlap this one</summary>
     AllowOverlap = unchecked((int)4),
+    /// <summary>Don&#x27;t do a TreePush() when open (e.g. for CollapsingHeader)</summary>
     NoTreePushOnOpen = unchecked((int)8),
+    /// <summary>Don&#x27;t automatically and temporarily open node when Logging is active</summary>
     NoAutoOpenOnLog = unchecked((int)16),
+    /// <summary>Default node to be open</summary>
     DefaultOpen = unchecked((int)32),
+    /// <summary>Open on double-click instead of simple click</summary>
     OpenOnDoubleClick = unchecked((int)64),
+    /// <summary>Open when clicking on the arrow part</summary>
     OpenOnArrow = unchecked((int)128),
+    /// <summary>No collapsing, no arrow (use as a convenience for leaf nodes)</summary>
     Leaf = unchecked((int)256),
+    /// <summary>Display a bullet instead of arrow</summary>
     Bullet = unchecked((int)512),
+    /// <summary>Use FramePadding to vertically align text baseline to regular widget height</summary>
     FramePadding = unchecked((int)1024),
+    /// <summary>Extend hit box to the right-most edge, even if not framed</summary>
     SpanAvailWidth = unchecked((int)2048),
+    /// <summary>Extend hit box to the left-most and right-most edges</summary>
     SpanFullWidth = unchecked((int)4096),
+    /// <summary>Narrow hit box + narrow hovering highlight, will only cover the label text</summary>
     SpanLabelWidth = unchecked((int)8192),
+    /// <summary>Frame will span all columns of its container table</summary>
     SpanAllColumns = unchecked((int)16384),
+    /// <summary>Label will span all columns of its container table</summary>
     LabelSpanAllColumns = unchecked((int)32768),
+    /// <summary>Nav: left arrow moves back to parent</summary>
     NavLeftJumpsToParent = unchecked((int)131072),
+    /// <summary>Native IGSharp_TreeNodeFlags_CollapsingHeader value.</summary>
     CollapsingHeader = unchecked((int)26),
+    /// <summary>No lines drawn</summary>
     DrawLinesNone = unchecked((int)262144),
+    /// <summary>Horizontal lines to child nodes, vertical line covers full contents</summary>
     DrawLinesFull = unchecked((int)524288),
+    /// <summary>Horizontal lines to child nodes, vertical line down to bottom-most child node</summary>
     DrawLinesToNodes = unchecked((int)1048576),
 }
+/// <summary>Dear ImGui ViewportFlags values.</summary>
 [Flags]
 public enum ViewportFlags : int
 {
+    /// <summary>Native IGSharp_ViewportFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Represent a Platform Window</summary>
     IsPlatformWindow = unchecked((int)1),
+    /// <summary>Represent a Platform Monitor (unused yet)</summary>
     IsPlatformMonitor = unchecked((int)2),
+    /// <summary>Platform Window: Is created/managed by the application (rather than a dear imgui backend)</summary>
     OwnedByApp = unchecked((int)4),
 }
+/// <summary>Dear ImGui WindowFlags values.</summary>
 [Flags]
 public enum WindowFlags : int
 {
+    /// <summary>Native IGSharp_WindowFlags_None value.</summary>
     None = unchecked((int)0),
+    /// <summary>Disable title-bar</summary>
     NoTitleBar = unchecked((int)1),
+    /// <summary>Disable user resizing with the lower-right grip</summary>
     NoResize = unchecked((int)2),
+    /// <summary>Disable user moving the window</summary>
     NoMove = unchecked((int)4),
+    /// <summary>Disable scrollbars (window can still scroll with mouse or programmatically)</summary>
     NoScrollbar = unchecked((int)8),
+    /// <summary>Disable user vertically scrolling with mouse wheel. On child window, mouse wheel will be forwarded to the parent unless NoScrollbar is also set.</summary>
     NoScrollWithMouse = unchecked((int)16),
+    /// <summary>Disable user collapsing window by double-clicking on it. Also referred to as Window Menu Button (e.g. within a docking node).</summary>
     NoCollapse = unchecked((int)32),
+    /// <summary>Resize every window to its content every frame</summary>
     AlwaysAutoResize = unchecked((int)64),
+    /// <summary>Disable drawing background color (WindowBg, etc.) and outside border. Similar as using SetNextWindowBgAlpha(0.0f).</summary>
     NoBackground = unchecked((int)128),
+    /// <summary>Never load/save settings in .ini file</summary>
     NoSavedSettings = unchecked((int)256),
+    /// <summary>Disable catching mouse, hovering test with pass through.</summary>
     NoMouseInputs = unchecked((int)512),
+    /// <summary>Has a menu-bar</summary>
     MenuBar = unchecked((int)1024),
+    /// <summary>Allow horizontal scrollbar to appear (off by default).</summary>
     HorizontalScrollbar = unchecked((int)2048),
+    /// <summary>Disable taking focus when transitioning from hidden to visible state</summary>
     NoFocusOnAppearing = unchecked((int)4096),
+    /// <summary>Disable bringing window to front when taking focus (e.g. clicking on it or programmatically giving it focus)</summary>
     NoBringToFrontOnFocus = unchecked((int)8192),
+    /// <summary>Always show vertical scrollbar (even if ContentSize.y &lt; Size.y)</summary>
     AlwaysVerticalScrollbar = unchecked((int)16384),
+    /// <summary>Always show horizontal scrollbar (even if ContentSize.x &lt; Size.x)</summary>
     AlwaysHorizontalScrollbar = unchecked((int)32768),
+    /// <summary>No keyboard/gamepad navigation within the window</summary>
     NoNavInputs = unchecked((int)65536),
+    /// <summary>No focusing toward this window with keyboard/gamepad navigation (e.g. skipped by Ctrl+Tab)</summary>
     NoNavFocus = unchecked((int)131072),
+    /// <summary>Display a dot next to the title.</summary>
     UnsavedDocument = unchecked((int)262144),
+    /// <summary>Native IGSharp_WindowFlags_NoNav value.</summary>
     NoNav = unchecked((int)196608),
+    /// <summary>Native IGSharp_WindowFlags_NoDecoration value.</summary>
     NoDecoration = unchecked((int)43),
+    /// <summary>Native IGSharp_WindowFlags_NoInputs value.</summary>
     NoInputs = unchecked((int)197120),
+    /// <summary>Don&#x27;t use! For internal use by BeginChild()</summary>
     ChildWindow = unchecked((int)16777216),
+    /// <summary>Don&#x27;t use! For internal use by BeginTooltip()</summary>
     Tooltip = unchecked((int)33554432),
+    /// <summary>Don&#x27;t use! For internal use by BeginPopup()</summary>
     Popup = unchecked((int)67108864),
+    /// <summary>Don&#x27;t use! For internal use by BeginPopupModal()</summary>
     Modal = unchecked((int)134217728),
+    /// <summary>Don&#x27;t use! For internal use by BeginMenu()</summary>
     ChildMenu = unchecked((int)268435456),
 }
