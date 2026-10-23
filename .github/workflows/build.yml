@@ -13,6 +13,19 @@ on:
         value: native-all
 
 jobs:
+  bindings-package:
+    name: verify binding source package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Pack binding sources
+        run: dotnet pack nuget/ImguiSharp.Redist/ImguiSharp.Redist.csproj -c Release -o packages
+      - name: Verify opt-in and downstream compilation
+        run: python3 scripts/test-bindings-package.py packages/ImguiSharp.Redist.*.nupkg
+
   build-windows:
     name: build (${{ matrix.rid }})
     runs-on: windows-latest

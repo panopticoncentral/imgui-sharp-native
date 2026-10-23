@@ -11,7 +11,8 @@ via `P/Invoke` on `imgui_sharp`.
 src/                      C wrapper sources (imgui_sharp.cpp, .h, backend)
 third_party/imgui/        Dear ImGui sources (git submodule, pinned tag)
 scripts/                  SDL3 fetch helpers (sdl3-versions.json + fetch-sdl3.{sh,ps1})
-nuget/ImguiSharp.Redist/  .csproj that packs runtimes/<rid>/native/*
+bindings/                 Generated C# interop contract, shared through the package
+nuget/ImguiSharp.Redist/  Native runtimes, binding sources, and opt-in build target
 .github/workflows/        CI build matrix + tag-triggered NuGet publish
 ```
 
@@ -52,11 +53,28 @@ SDL3 instance.
 
 ```xml
 <PackageReference Include="SdlSharp" Version="..." />
-<PackageReference Include="ImguiSharp.Redist" Version="0.4.0-preview.2" />
+<PackageReference Include="ImguiSharp.Redist" Version="0.4.0-preview.3" />
 ```
 
 `SdlSharp.ImGui` references both `SdlSharp` and `ImguiSharp.Redist`. Applications
 using that managed package receive its native dependencies transitively.
+
+Starting with `0.4.0-preview.3`, `ImguiSharp.Redist` also contains the matching
+generated C# bindings. The assembly that provides the managed ImGui API opts in
+to compiling them:
+
+```xml
+<PropertyGroup>
+  <ImguiSharpIncludeBindings>true</ImguiSharpIncludeBindings>
+</PropertyGroup>
+```
+
+The package's `build/ImguiSharp.Redist.targets` links the sources from its
+`bindings/` directory into that project. The sources are not copied into the
+consumer repository. The target does not flow transitively, and ordinary
+applications do not opt in. The generated code requires .NET 10 and unsafe
+compilation. Define `IGSHARP_EXTERNAL_SDL` in SdlSharp.ImGui to use SdlSharp's
+SDL handle definitions; standalone consumers use the generated opaque handles.
 
 ## Publishing
 
@@ -129,9 +147,25 @@ The schema includes declarations and enum values, so equal-size layout or enum
 changes cannot silently pass. The generated mirrors are for pointer access;
 use the generated imports rather than `Marshal.StructureToPtr` for bool fields.
 
-To regenerate the companion SdlSharp project, run its `scripts/gen-imgui-native.py`
-with `IMGUI_SHARP_NATIVE_REPO` pointing here. Set `IGSHARP_EXTERNAL_SDL` when using
-SdlSharp's SDL handle definitions instead of the standalone test definitions.
+Regenerate only in this repository, then pack `ImguiSharp.Redist` to distribute
+the sources and native binaries together. SdlSharp.ImGui consumes the sources
+from its restored package and has no generated copy or separate generator.
+The `ImguiSharpBindingsDirectory` MSBuild property identifies the packaged
+sources for tools such as SdlSharp's API coverage checker.
+
+For local development, stage the native binaries under
+`nuget/ImguiSharp.Redist/runtimes/<rid>/native/`, then run:
+
+```sh
+dotnet pack nuget/ImguiSharp.Redist/ImguiSharp.Redist.csproj -c Release -o packages
+python3 scripts/test-bindings-package.py packages/ImguiSharp.Redist.0.4.0-preview.3.nupkg
+```
+
+Restore SdlSharp with this package directory as a NuGet source. Use an isolated
+package cache when testing an unpublished package version to avoid reusing an
+older local package with the same version. The package test checks source
+contents, opt-in compilation, and direct and transitive consumers that do not
+opt in.
 
 ### Interop lifetime rules
 

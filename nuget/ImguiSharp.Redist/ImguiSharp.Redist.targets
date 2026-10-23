@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <ImguiSharpBindingsDirectory>$(MSBuildThisFileDirectory)../bindings/</ImguiSharpBindingsDirectory>
+  </PropertyGroup>
+
+  <!-- Opt in only in the assembly that owns the managed ImGui API. Keep this
+       target under build/ so it does not flow to downstream applications. -->
+  <ItemGroup Condition="'$(ImguiSharpIncludeBindings)' == 'true'">
+    <Compile Include="$(ImguiSharpBindingsDirectory)*.cs" Link="Bindings/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
