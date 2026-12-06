@@ -16,6 +16,7 @@ p.add_argument('--clang', default=os.environ.get('CLANGXX', 'clang++'))
 a = p.parse_args()
 ast = json.loads(subprocess.check_output([
     a.clang, '-std=c++11', '-DIMGUI_SHARP_EXPORT', '-DIMGUI_DISABLE_OBSOLETE_FUNCTIONS',
+    '-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH',
     '-I'+str(root/'third_party/imgui'), '-Xclang', '-ast-dump=json', '-fsyntax-only',
     str(root/'src/imgui_sharp.cpp')], text=True))
 nodes = {}; scope = {}; wrappers = []; functions = []

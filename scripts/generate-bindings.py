@@ -159,7 +159,7 @@ utf.append('}')
 validation=[pre,'using System;','using System.Runtime.InteropServices;','namespace SdlSharp.ImGui;','internal static unsafe partial class Native','{','    public static void ValidateAbi()','    {',
  '        if (IGSharp_GetAbiVersion() != AbiVersion || Marshal.PtrToStringUTF8((nint)IGSharp_GetAbiSchemaHash()) != AbiSchemaHash)',
  '            throw new BadImageFormatException("imgui_sharp ABI version/schema does not match the generated bindings.");']
-probes=[pre,'#include <cstring>',f'uint32_t IGSHARP_CALL IGSharp_GetAbiVersion(void) {{ return IGSHARP_ABI_VERSION; }}',f'const char* IGSHARP_CALL IGSharp_GetAbiSchemaHash(void) {{ return "{schema}"; }}']
+probes=[pre,'#include <string.h>',f'uint32_t IGSHARP_CALL IGSharp_GetAbiVersion(void) {{ return IGSHARP_ABI_VERSION; }}',f'const char* IGSHARP_CALL IGSharp_GetAbiSchemaHash(void) {{ return "{schema}"; }}']
 for name,fields in sorted(mirrors.items()):
     validation.extend([f'        {name} value_{name} = default;',f'        Align_{name} align_{name} = default;',f'        CheckLayout(IGSharp_GetStructSize("{name}\\0"u8), (nuint)sizeof({name}), "{name}.size");',f'        CheckLayout(IGSharp_GetStructAlignment("{name}\\0"u8), (nuint)((byte*)&align_{name}.Value - (byte*)&align_{name}), "{name}.alignment");'])
     for f in fields:

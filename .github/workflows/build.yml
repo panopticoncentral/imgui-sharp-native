@@ -115,7 +115,7 @@ jobs:
 
   build-macos:
     name: build (${{ matrix.rid }})
-    runs-on: macos-14
+    runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:
