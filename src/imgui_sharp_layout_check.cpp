@@ -1033,8 +1033,6 @@ DRAWFLAGS_VAL(InvalidMask_);
 #undef DRAWFLAGS_VAL
 
 
-// ImDrawListFlags_
-
 // ImDrawVert
 #ifndef IMGUI_OVERRIDE_DRAWVERT_STRUCT_LAYOUT
 static_assert(sizeof(IGSharp_DrawVert) == sizeof(ImDrawVert), "IGSharp_DrawVert size mismatch with ImDrawVert");
@@ -1045,7 +1043,6 @@ static_assert(offsetof(IGSharp_DrawVert, col) == offsetof(ImDrawVert, col), "IGS
 
 // ImDrawIdx: the wrapper bakes in 16-bit indices (PrimWriteIdx/GetIdxBufferData document unsigned short).
 static_assert(sizeof(ImDrawIdx) == sizeof(unsigned short), "ImDrawIdx is not 16-bit; the C wrapper assumes unsigned short index buffers");
-// The legacy reset sentinel is resolved by IGSharp_DrawList_AddCallback at runtime.
 
 // ImTextureFormat
 #define TEXFMT_VAL(F) static_assert((int)IGSharp_TextureFormat_##F == (int)ImTextureFormat_##F, "IGSharp_TextureFormat_" #F " value drift")

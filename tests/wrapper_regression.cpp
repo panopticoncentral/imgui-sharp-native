@@ -209,8 +209,29 @@ int main()
     Check(IGSharp_DrawList_GetVtxBufferSize(list) == vertices, "Geometry changed after reset");
     Check(IGSharp_DrawList_GetIdxBufferSize(list) == indices, "Indices changed after reset");
     IGSharp_DrawList_Destroy(list);
-    // Preserve support for an empty storage-only list without shared data.
-    IGSharp_DrawList_Destroy(IGSharp_DrawList_Create(nullptr));
+    // Out-of-bounds and null-buffer safety on indexed accessors.
+    Check(IGSharp_DrawList_GetCmd(nullptr, 0) == nullptr, "DrawList_GetCmd accepted null list");
+    IGSharp_DrawList* empty_list = IGSharp_DrawList_Create(nullptr);
+    Check(IGSharp_DrawList_GetCmd(empty_list, -1) == nullptr, "DrawList_GetCmd accepted negative index");
+    Check(IGSharp_DrawList_GetCmd(empty_list, 0) == nullptr, "DrawList_GetCmd accepted out-of-bounds index");
+    IGSharp_DrawList_Destroy(empty_list);
+    Check(IGSharp_PlatformIO_GetTexture(IGSharp_GetPlatformIO(), -1) == nullptr, "PlatformIO_GetTexture accepted negative index");
+    Check(IGSharp_PlatformIO_GetTexture(IGSharp_GetPlatformIO(), 9999) == nullptr, "PlatformIO_GetTexture accepted out-of-bounds index");
+    Check(IGSharp_FontBaked_GetGlyph(IGSharp_GetFontBaked(), -1) == nullptr, "FontBaked_GetGlyph accepted negative index");
+    Check(IGSharp_FontBaked_GetGlyph(IGSharp_GetFontBaked(), 999999) == nullptr, "FontBaked_GetGlyph accepted out-of-bounds index");
+    IGSharp_TextureData* tex = IGSharp_TextureData_Create();
+    uint16_t ux = 1, uy = 2, uw = 3, uh = 4;
+    IGSharp_TextureData_GetUpdate(tex, 0, &ux, &uy, &uw, &uh);
+    Check(ux == 0 && uy == 0 && uw == 0 && uh == 0, "TextureData_GetUpdate did not zero out-of-bounds rect");
+    IGSharp_TextureData_Destroy(tex);
+    // LoadIniSettingsFromMemory must respect explicit byte length, including zero-length slices.
+    const char unterminated_ini[] = "[Window][Bounds]\nPos=12,34\nSize=100,200\nTRAILING_GARBAGE";
+    IGSharp_LoadIniSettingsFromMemory(unterminated_ini, 40);
+    size_t saved_ini_len = 0;
+    const char* saved_ini = IGSharp_SaveIniSettingsToMemory(&saved_ini_len);
+    Check(saved_ini && std::strstr(saved_ini, "[Window][Bounds]") != nullptr, "LoadIniSettingsFromMemory ignored bounded buffer");
+    IGSharp_LoadIniSettingsFromMemory(unterminated_ini, 0); // must NOT strlen unterminated_ini
+    IGSharp_LoadIniSettingsFromMemory(nullptr, 0);
     IGSharp_EndFrame();
     IGSharp_Render();
     Check(IGSharp_DrawData_GetFrameCount(IGSharp_GetDrawData()) == IGSharp_GetFrameCount(), "Draw data frame count mismatch");
@@ -220,6 +241,8 @@ int main()
     IGSharp_FontGlyphRangesBuilder_AddText(builder, "AC", 2);
     const int count = IGSharp_FontGlyphRangesBuilder_BuildRanges(builder, nullptr, 0);
     Check(count == 5, "Wrong required glyph-range size");
+    Check(IGSharp_FontGlyphRangesBuilder_BuildRanges(builder, nullptr, 10) == count,
+        "Null buffer with positive capacity did not return required size");
     unsigned short short_buffer[4] = {0, 0, 0, 0xbeef};
     Check(IGSharp_FontGlyphRangesBuilder_BuildRanges(builder, short_buffer, 3) == count,
         "Truncation did not return required capacity");

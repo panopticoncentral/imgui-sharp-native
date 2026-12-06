@@ -402,8 +402,6 @@ IGSHARP_API bool IGSHARP_CALL IGSharp_TextLinkOpenURL(const char* label, const c
 IGSHARP_API void IGSHARP_CALL IGSharp_Image(IGSharp_TextureRef texture, IGSharp_Vec2 image_size, IGSharp_Vec2 uv0, IGSharp_Vec2 uv1);
 IGSHARP_API void IGSHARP_CALL IGSharp_ImageWithBg(IGSharp_TextureRef texture, IGSharp_Vec2 image_size, IGSharp_Vec2 uv0, IGSharp_Vec2 uv1, IGSharp_Vec4 bg_col, IGSharp_Vec4 tint_col);
 IGSHARP_API bool IGSHARP_CALL IGSharp_ImageButton(const char* str_id, IGSharp_TextureRef texture, IGSharp_Vec2 image_size, IGSharp_Vec2 uv0, IGSharp_Vec2 uv1, IGSharp_Vec4 bg_col, IGSharp_Vec4 tint_col);
-// ImTextureData* variants: bind an atlas/backend texture (e.g. from IGSharp_FontAtlas_GetTexData)
-// while preserving the deferred ImTextureID resolution (tex_data may be NULL == no texture).
 
 // Widgets: Combo Box (Dropdown)
 IGSHARP_API bool IGSHARP_CALL IGSharp_BeginCombo(const char* label, const char* preview_value, int32_t flags);
@@ -717,7 +715,7 @@ IGSHARP_API void        IGSHARP_CALL IGSharp_SetClipboardText(const char* text);
 
 // Settings/.Ini Utilities
 IGSHARP_API void        IGSHARP_CALL IGSharp_LoadIniSettingsFromDisk(const char* ini_filename);
-IGSHARP_API void        IGSHARP_CALL IGSharp_LoadIniSettingsFromMemory(const char* ini_data, size_t ini_size);
+IGSHARP_API void        IGSHARP_CALL IGSharp_LoadIniSettingsFromMemory(const char* ini_data, size_t ini_data_length);
 IGSHARP_API void        IGSHARP_CALL IGSharp_SaveIniSettingsToDisk(const char* ini_filename);
 IGSHARP_API const char* IGSHARP_CALL IGSharp_SaveIniSettingsToMemory(size_t* out_ini_size);
 
@@ -2163,11 +2161,7 @@ typedef enum {
     IGSharp_DrawFlags_AllowInFrameScope_      = IGSharp_DrawFlags_AllowInPushScope_ | IGSharp_DrawFlags_AllowTexForRoundCorners_,
     IGSharp_DrawFlags_StrokeMask_             = 0x07 << 17,              // [Internal]
     IGSharp_DrawFlags_InvalidMask_            = ~0x7FFFFFF0,             // [Internal] == 0x8000000F. Reserved to detect misuses.
-    // Compatibility aliases using current flag values.
 } IGSharp_DrawFlags;
-
-// Compatibility aliases for the unified IGSharp_DrawFlags (v1.93.0).
-// Flags for ImDrawList instance. Used as ImDrawList::Flags. Passed to functions as plain int32_t.
 
 // ImDrawList: Clipping
 IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PushClipRect(IGSharp_DrawList* draw_list, IGSharp_Vec2 clip_rect_min, IGSharp_Vec2 clip_rect_max, bool intersect_with_current);
@@ -2214,7 +2208,6 @@ IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddConcavePolyFilled(IGSharp_Draw
 IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddImage(IGSharp_DrawList* draw_list, IGSharp_TextureRef texture, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, IGSharp_Vec2 uv_min, IGSharp_Vec2 uv_max, uint32_t col);
 IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddImageQuad(IGSharp_DrawList* draw_list, IGSharp_TextureRef texture, IGSharp_Vec2 p1, IGSharp_Vec2 p2, IGSharp_Vec2 p3, IGSharp_Vec2 p4, IGSharp_Vec2 uv1, IGSharp_Vec2 uv2, IGSharp_Vec2 uv3, IGSharp_Vec2 uv4, uint32_t col);
 IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_AddImageRounded(IGSharp_DrawList* draw_list, IGSharp_TextureRef texture, IGSharp_Vec2 p_min, IGSharp_Vec2 p_max, IGSharp_Vec2 uv_min, IGSharp_Vec2 uv_max, uint32_t col, float rounding, int32_t flags);
-// ImTextureData* variants (preserve deferred ImTextureID resolution for atlas/backend textures; tex_data may be NULL).
 
 // ImDrawList: Path API
 IGSHARP_API void IGSHARP_CALL IGSharp_DrawList_PathClear(IGSharp_DrawList* draw_list);
@@ -2550,7 +2543,7 @@ IGSHARP_API void  IGSHARP_CALL IGSharp_FontAtlas_SetUserData(IGSharp_FontAtlas* 
 // Output
 // Resolved low-level ImTextureID. Lossy: returns IGSHARP_TEXTUREID_INVALID until the
 // renderer backend has uploaded the atlas texture. To bind the atlas into draw commands
-// before/across uploads, use GetTexData below with the *TextureData image variants.
+// before/across uploads, use GetTexRef() or pass GetTexData() in an IGSharp_TextureRef.
 IGSHARP_API uint64_t   IGSHARP_CALL IGSharp_FontAtlas_GetTexID(IGSharp_FontAtlas* atlas);
 IGSHARP_API IGSharp_TextureData* IGSHARP_CALL IGSharp_FontAtlas_GetTexData(IGSharp_FontAtlas* atlas);               // ImTextureData* (preserves deferred resolution)
 IGSHARP_API bool                 IGSHARP_CALL IGSharp_FontAtlas_GetTexPixelsUseColors(IGSharp_FontAtlas* atlas);

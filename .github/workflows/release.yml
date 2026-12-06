@@ -29,6 +29,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify release tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          tag = os.environ['TAG_NAME'].removeprefix('v')
+          version = ET.parse('Directory.Build.props').findtext('PropertyGroup/Version')
+          if version != tag:
+              raise SystemExit(f'Tag v{tag} does not match Directory.Build.props Version ({version})')
+          print(f'Verified tag v{tag} matches Directory.Build.props')
+          PY
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
@@ -53,6 +67,9 @@ jobs:
             echo "=== $nupkg ==="
             unzip -l "$nupkg"
           done
+
+      - name: Verify packaged bindings
+        run: python3 scripts/test-bindings-package.py packages/ImguiSharp.Redist.*.nupkg
 
       - name: Login to nuget.org (trusted publishing)
         if: startsWith(github.ref, 'refs/tags/v') && !inputs.dry_run

@@ -57,11 +57,16 @@ with tempfile.TemporaryDirectory(prefix='imgui-bindings-package-') as directory:
 
     reference = f'<PackageReference Include="ImguiSharp.Redist" Version="{escape(version)}" />'
     enabled = project('Enabled', '''<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <ImguiSharpIncludeBindings>true</ImguiSharpIncludeBindings>''', reference,
                       '''using SdlSharp.ImGui;
+/// <summary>Smoke test for opt-in binding compilation.</summary>
 public static class BindingProbe
 {
+    /// <summary>Verifies public enum compilation.</summary>
     public static int Value => (int)BackendFlags.HasGamepad;
+    /// <summary>Verifies ABI validator compilation.</summary>
     public static void Validate() => Native.ValidateAbi();
 }
 ''')

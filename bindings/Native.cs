@@ -11,9 +11,8 @@ internal static unsafe partial class Native
 {
     private const string ImGuiLib = "imgui_sharp";
     internal const uint AbiVersion = 1;
-    internal const string AbiSchemaHash = "ee5918f0a1135c8a9081ef8f79511f236a86b793eedc6536073332043b8cbf73";
+    internal const string AbiSchemaHash = "a1dc08ac5d3f287d5b8e40d3c6fced7aae19859a4c12c4072628b2cd55ab7756";
     public struct IGSharp_Context { }
-    public struct IGSharp_DrawCallback { }
     public struct IGSharp_DrawCmd { }
     [StructLayout(LayoutKind.Sequential)]
     public struct IGSharp_DrawCmdInfo
@@ -194,7 +193,6 @@ internal static unsafe partial class Native
     public struct IGSharp_IO_MouseDownDurationPrevArray { private float _element0; }
     [InlineArray(5)]
     public struct IGSharp_IO_MouseDragMaxDistanceSqrArray { private float _element0; }
-    public struct IGSharp_InputTextCallback { }
     public struct IGSharp_InputTextCallbackData { }
     [StructLayout(LayoutKind.Sequential)]
     public struct IGSharp_KeyData
@@ -218,16 +216,9 @@ internal static unsafe partial class Native
         public float InputLineHeight;
         public uint ViewportId;
     }
-    public struct IGSharp_Platform_GetClipboardTextFn { }
-    public struct IGSharp_Platform_OpenInShellFn { }
-    public struct IGSharp_Platform_SetClipboardTextFn { }
-    public struct IGSharp_Platform_SetImeDataFn { }
     public struct IGSharp_SelectionBasicStorage { }
-    public struct IGSharp_SelectionBasicStorageAdapter { }
     public struct IGSharp_SelectionExternalStorage { }
-    public struct IGSharp_SelectionExternalStorageAdapter { }
     public struct IGSharp_SelectionRequest { }
-    public struct IGSharp_SizeCallback { }
     public struct IGSharp_SizeCallbackData { }
     public struct IGSharp_Storage { }
     [StructLayout(LayoutKind.Sequential)]
@@ -2784,7 +2775,7 @@ internal static unsafe partial class Native
 
     [LibraryImport(ImGuiLib, EntryPoint = "IGSharp_LoadIniSettingsFromMemory")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    public static partial void IGSharp_LoadIniSettingsFromMemory(byte* ini_data, nuint ini_size);
+    public static partial void IGSharp_LoadIniSettingsFromMemory(byte* ini_data, nuint ini_data_length);
 
     [LibraryImport(ImGuiLib, EntryPoint = "IGSharp_LogButtons")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

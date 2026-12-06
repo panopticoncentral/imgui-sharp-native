@@ -53,7 +53,7 @@ SDL3 instance.
 
 ```xml
 <PackageReference Include="SdlSharp" Version="..." />
-<PackageReference Include="ImguiSharp.Redist" Version="0.4.0-preview.3" />
+<PackageReference Include="ImguiSharp.Redist" Version="0.4.0-preview.4" />
 ```
 
 `SdlSharp.ImGui` references both `SdlSharp` and `ImguiSharp.Redist`. Applications
@@ -158,7 +158,7 @@ For local development, stage the native binaries under
 
 ```sh
 dotnet pack nuget/ImguiSharp.Redist/ImguiSharp.Redist.csproj -c Release -o packages
-python3 scripts/test-bindings-package.py packages/ImguiSharp.Redist.0.4.0-preview.3.nupkg
+python3 scripts/test-bindings-package.py packages/ImguiSharp.Redist.0.4.0-preview.4.nupkg
 ```
 
 Restore SdlSharp with this package directory as a NuGet source. Use an isolated

@@ -56,9 +56,9 @@ Used by `SdlSharp.ImGui` in the `../sdl-sharp/` project.
   headers' declarations/enums, update IO/Style mirrors and callback handling,
   then update the native-package reference before publishing.
 - [x] Coordinate `SdlSharp.ImGui` update for the IGSharp_IO / IGSharp_Style
-  refactor — done: the C# side now declares layout-matching mirrors, validated
-  at startup via generated `Native.ValidateAbi()`, and regenerates its P/Invoke layer
-  from this header with `sdl-sharp/scripts/gen-imgui-native.py`.
+  refactor — done: the C# side now consumes the generated mirrors, enums, and
+  P/Invoke declarations packaged in `ImguiSharp.Redist`, validated at startup
+  via `Native.ValidateAbi()`.
 
 ### Requested from C# consumer (`sdl-sharp/SdlSharp.ImGui`)
 

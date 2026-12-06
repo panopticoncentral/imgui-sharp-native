@@ -130,6 +130,16 @@ unsafe class Program
             IGSharp_NewFrame();
             IGSharp_Begin("Interop\0"u8, null, 0);
             IGSharp_TextUnformatted("Lazy font baking: é🌍"u8);
+            byte[] iniBytes = "[Window][SliceTest]\nPos=1,2\nEXTRA"u8.ToArray();
+            IGSharp_LoadIniSettingsFromMemory(iniBytes.AsSpan(0, 28)); // bounded, no NUL terminator
+            IGSharp_LoadIniSettingsFromMemory(iniBytes.AsSpan(0, 0));  // zero-length slice must not strlen
+            int comboIdx = 0;
+            bool rejectedCombo = false;
+            try { IGSharp_ComboStr("Combo\0"u8, &comboIdx, "one\0two\0"u8, -1); }
+            catch (ArgumentException) { rejectedCombo = true; }
+            Check(rejectedCombo, "ComboStr span adapter requires double NUL terminator");
+            IGSharp_ComboStr("Combo\0"u8, &comboIdx, "one\0two\0\0"u8, -1);
+            IGSharp_ComboStr("EmptyCombo\0"u8, &comboIdx, "\0"u8, -1);
             nuint remaining;
             IGSharp_Font_CalcTextSizeA(font, 16, float.MaxValue, 0, "abc"u8, &remaining);
             Check(remaining == 3, "Text measurement returns a byte offset");

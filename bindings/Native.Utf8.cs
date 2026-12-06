@@ -6,6 +6,8 @@ internal static unsafe partial class Native
 {
     private static void RequireTerminator(ReadOnlySpan<byte> text, string name)
     { if (!text.IsEmpty && text[^1] != 0) throw new ArgumentException("UTF-8 C strings must include a terminating NUL.", name); }
+    private static void RequireDoubleTerminator(ReadOnlySpan<byte> text, string name)
+    { if (!text.IsEmpty && (text[^1] != 0 || (text.Length > 1 && text[^2] != 0))) throw new ArgumentException("NUL-separated UTF-8 string lists must end with two terminating NUL bytes (or a single NUL for an empty list).", name); }
     public static IGSharp_Payload* IGSharp_AcceptDragDropPayload(ReadOnlySpan<byte> type, int flags)
     {
         RequireTerminator(type, nameof(type));
@@ -196,7 +198,7 @@ internal static unsafe partial class Native
     public static bool IGSharp_ComboStr(ReadOnlySpan<byte> label, int* current_item, ReadOnlySpan<byte> items_separated_by_zeros, int popup_max_height_in_items)
     {
         RequireTerminator(label, nameof(label));
-        RequireTerminator(items_separated_by_zeros, nameof(items_separated_by_zeros));
+        RequireDoubleTerminator(items_separated_by_zeros, nameof(items_separated_by_zeros));
         fixed (byte* _label = label)
         fixed (byte* _items_separated_by_zeros = items_separated_by_zeros)
         { return IGSharp_ComboStr(_label, current_item, _items_separated_by_zeros, popup_max_height_in_items); }
@@ -553,11 +555,10 @@ internal static unsafe partial class Native
         fixed (byte* _ini_filename = ini_filename)
         { IGSharp_LoadIniSettingsFromDisk(_ini_filename); }
     }
-    public static void IGSharp_LoadIniSettingsFromMemory(ReadOnlySpan<byte> ini_data, nuint ini_size)
+    public static void IGSharp_LoadIniSettingsFromMemory(ReadOnlySpan<byte> ini_data)
     {
-        RequireTerminator(ini_data, nameof(ini_data));
         fixed (byte* _ini_data = ini_data)
-        { IGSharp_LoadIniSettingsFromMemory(_ini_data, ini_size); }
+        { IGSharp_LoadIniSettingsFromMemory(_ini_data, (nuint)ini_data.Length); }
     }
     public static void IGSharp_LogText(ReadOnlySpan<byte> text)
     {

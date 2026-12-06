@@ -2,7 +2,7 @@
 
 #include <cstring>
 uint32_t IGSHARP_CALL IGSharp_GetAbiVersion(void) { return IGSHARP_ABI_VERSION; }
-const char* IGSHARP_CALL IGSharp_GetAbiSchemaHash(void) { return "ee5918f0a1135c8a9081ef8f79511f236a86b793eedc6536073332043b8cbf73"; }
+const char* IGSHARP_CALL IGSharp_GetAbiSchemaHash(void) { return "a1dc08ac5d3f287d5b8e40d3c6fced7aae19859a4c12c4072628b2cd55ab7756"; }
 size_t IGSHARP_CALL IGSharp_GetStructSize(const char* type_name)
 {
     if (!type_name) return SIZE_MAX;

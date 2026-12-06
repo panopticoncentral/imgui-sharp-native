@@ -58,7 +58,7 @@ IGSHARP_API void IGSHARP_CALL IGSharp_ImplSDLGPU3_Shutdown(void);
 IGSHARP_API void IGSHARP_CALL IGSharp_ImplSDLGPU3_NewFrame(void);
 IGSHARP_API void IGSHARP_CALL IGSharp_ImplSDLGPU3_PrepareDrawData(IGSharp_DrawData* draw_data, SDL_GPUCommandBuffer* command_buffer);
 
-// Uses a caller-provided pipeline; NULL selects the backend default, as above.
+// Uses a caller-provided pipeline; NULL selects the backend default.
 // The pipeline must be compatible with the render pass and ImGui vertex/shader inputs.
 IGSHARP_API void IGSHARP_CALL IGSharp_ImplSDLGPU3_RenderDrawData(IGSharp_DrawData* draw_data, SDL_GPUCommandBuffer* command_buffer, SDL_GPURenderPass* render_pass, SDL_GPUGraphicsPipeline* pipeline);
 

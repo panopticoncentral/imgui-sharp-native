@@ -38,7 +38,9 @@ for n in nodes.values():
     name = n.get('name', '')
     if not name.startswith(('IGSharp_', 'SDL_')): continue
     aliases[name] = n['type']['qualType']
-    if '(*' in n['type']['qualType']: callbacks[name] = n['type']['qualType']
+    if '(*' in n['type']['qualType']:
+        callbacks[name] = n['type']['qualType']
+        continue
     def tag(x):
         if 'ownedTagDecl' in x: return x['ownedTagDecl']['id']
         for child in x.get('inner', []):
@@ -127,7 +129,9 @@ cs.append('}')
 # their byte count; C strings must include a terminator (default span means NULL).
 utf=[pre,'using System;','namespace SdlSharp.ImGui;','internal static unsafe partial class Native','{',
      '    private static void RequireTerminator(ReadOnlySpan<byte> text, string name)',
-     '    { if (!text.IsEmpty && text[^1] != 0) throw new ArgumentException("UTF-8 C strings must include a terminating NUL.", name); }']
+     '    { if (!text.IsEmpty && text[^1] != 0) throw new ArgumentException("UTF-8 C strings must include a terminating NUL.", name); }',
+     '    private static void RequireDoubleTerminator(ReadOnlySpan<byte> text, string name)',
+     '    { if (!text.IsEmpty && (text[^1] != 0 || (text.Length > 1 && text[^2] != 0))) throw new ArgumentException("NUL-separated UTF-8 string lists must end with two terminating NUL bytes (or a single NUL for an empty list).", name); }']
 for n in functions:
     params=parameters(n); strings=[k for k,t in params if t=='const char *']
     if not strings:continue
@@ -143,7 +147,9 @@ for n in functions:
     ret=returntype(n)
     utf.append(f'    public static {ret} {n["name"]}('+', '.join(decls)+')\n    {')
     for k in strings:
-        if k not in lengths:utf.append(f'        RequireTerminator({ident(k)}, nameof({ident(k)}));')
+        if k not in lengths:
+            validator = 'RequireDoubleTerminator' if k == 'items_separated_by_zeros' else 'RequireTerminator'
+            utf.append(f'        {validator}({ident(k)}, nameof({ident(k)}));')
     for k in strings:utf.append(f'        fixed (byte* _{k} = {ident(k)})')
     utf.append('        { '+('return ' if ret!='void' else '')+n['name']+'('+', '.join(call)+'); }')
     utf.append('    }')

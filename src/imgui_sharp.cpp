@@ -335,7 +335,7 @@ bool IGSHARP_CALL IGSharp_Combo(const char* label, int32_t* current_item, const 
 bool IGSHARP_CALL IGSharp_ComboStr(const char* label, int32_t* current_item, const char* items_separated_by_zeros, int32_t popup_max_height_in_items)
 { return ImGui::Combo(label, current_item, items_separated_by_zeros, popup_max_height_in_items); }
 
-bool IGSHARP_CALL IGSharp_ComboCallback(const char* label, int32_t* current_item, const char* (*getter)(void* user_data, int32_t idx), void* user_data, int32_t items_count, int32_t popup_max_height_in_items)
+bool IGSHARP_CALL IGSharp_ComboCallback(const char* label, int32_t* current_item, const char* (IGSHARP_CALL *getter)(void* user_data, int32_t idx), void* user_data, int32_t items_count, int32_t popup_max_height_in_items)
 { return ImGui::Combo(label, current_item, getter, user_data, items_count, popup_max_height_in_items); }
 
 // Widgets: Drag Sliders
@@ -546,7 +546,7 @@ void IGSHARP_CALL IGSharp_EndListBox(void) { ImGui::EndListBox(); }
 bool IGSHARP_CALL IGSharp_ListBox(const char* label, int32_t* current_item, const char* const items[], int32_t items_count, int32_t height_in_items)
 { return ImGui::ListBox(label, current_item, items, items_count, height_in_items); }
 
-bool IGSHARP_CALL IGSharp_ListBoxCallback(const char* label, int32_t* current_item, const char* (*getter)(void* user_data, int32_t idx), void* user_data, int32_t items_count, int32_t height_in_items)
+bool IGSHARP_CALL IGSharp_ListBoxCallback(const char* label, int32_t* current_item, const char* (IGSHARP_CALL *getter)(void* user_data, int32_t idx), void* user_data, int32_t items_count, int32_t height_in_items)
 { return ImGui::ListBox(label, current_item, getter, user_data, items_count, height_in_items); }
 
 // Widgets: Data Plotting
@@ -554,13 +554,13 @@ bool IGSHARP_CALL IGSharp_ListBoxCallback(const char* label, int32_t* current_it
 void IGSHARP_CALL IGSharp_PlotLines(const char* label, const float* values, int32_t values_count, int32_t values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size, int32_t stride)
 { ImGui::PlotLines(label, values, values_count, values_offset, overlay_text, scale_min, scale_max, ToImVec2(graph_size), stride); }
 
-void IGSHARP_CALL IGSharp_PlotLinesCallback(const char* label, float (*values_getter)(void* data, int32_t idx), void* data, int32_t values_count, int32_t values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size)
+void IGSHARP_CALL IGSharp_PlotLinesCallback(const char* label, float (IGSHARP_CALL *values_getter)(void* data, int32_t idx), void* data, int32_t values_count, int32_t values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size)
 { ImGui::PlotLines(label, values_getter, data, values_count, values_offset, overlay_text, scale_min, scale_max, ToImVec2(graph_size)); }
 
 void IGSHARP_CALL IGSharp_PlotHistogram(const char* label, const float* values, int32_t values_count, int32_t values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size, int32_t stride)
 { ImGui::PlotHistogram(label, values, values_count, values_offset, overlay_text, scale_min, scale_max, ToImVec2(graph_size), stride); }
 
-void IGSHARP_CALL IGSharp_PlotHistogramCallback(const char* label, float (*values_getter)(void* data, int32_t idx), void* data, int32_t values_count, int32_t values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size)
+void IGSHARP_CALL IGSharp_PlotHistogramCallback(const char* label, float (IGSHARP_CALL *values_getter)(void* data, int32_t idx), void* data, int32_t values_count, int32_t values_offset, const char* overlay_text, float scale_min, float scale_max, IGSharp_Vec2 graph_size)
 { ImGui::PlotHistogram(label, values_getter, data, values_count, values_offset, overlay_text, scale_min, scale_max, ToImVec2(graph_size)); }
 
 // Widgets: Value() Helpers. Output single value in "name: value" format
@@ -883,7 +883,16 @@ void IGSHARP_CALL IGSharp_SetClipboardText(const char* text)  { ImGui::SetClipbo
 // Settings/.Ini Utilities
 
 void IGSHARP_CALL IGSharp_LoadIniSettingsFromDisk(const char* ini_filename)               { ImGui::LoadIniSettingsFromDisk(ini_filename); }
-void IGSHARP_CALL IGSharp_LoadIniSettingsFromMemory(const char* ini_data, size_t ini_size) { ImGui::LoadIniSettingsFromMemory(ini_data, ini_size); }
+void IGSHARP_CALL IGSharp_LoadIniSettingsFromMemory(const char* ini_data, size_t ini_data_length)
+{
+    ini_data = TextBegin(ini_data, ini_data_length);
+    if (ini_data_length == 0)
+    {
+        ImGui::LoadIniSettingsFromMemory("", 0);
+        return;
+    }
+    ImGui::LoadIniSettingsFromMemory(ini_data, ini_data_length);
+}
 void IGSHARP_CALL IGSharp_SaveIniSettingsToDisk(const char* ini_filename)                 { ImGui::SaveIniSettingsToDisk(ini_filename); }
 const char* IGSHARP_CALL IGSharp_SaveIniSettingsToMemory(size_t* out_ini_size)                   { return ImGui::SaveIniSettingsToMemory(out_ini_size); }
 
@@ -1496,7 +1505,11 @@ int32_t IGSHARP_CALL IGSharp_DrawList_GetFlags(IGSharp_DrawList* dl)            
 void IGSHARP_CALL IGSharp_DrawList_SetFlags(IGSharp_DrawList* dl, int32_t flags)   { DL(dl)->Flags = (ImDrawFlags)flags; }
 int32_t IGSHARP_CALL IGSharp_DrawList_GetCmdBufferSize(IGSharp_DrawList* dl)      { return DL(dl)->CmdBuffer.Size; }
 IGSharp_DrawCmd* IGSHARP_CALL IGSharp_DrawList_GetCmdBufferData(IGSharp_DrawList* dl)      { return DL(dl)->CmdBuffer.Data; }
-IGSharp_DrawCmd* IGSHARP_CALL IGSharp_DrawList_GetCmd(IGSharp_DrawList* dl, int32_t index)     { return &DL(dl)->CmdBuffer[index]; }
+IGSharp_DrawCmd* IGSHARP_CALL IGSharp_DrawList_GetCmd(IGSharp_DrawList* dl, int32_t index)
+{
+    if (!dl || index < 0 || index >= DL(dl)->CmdBuffer.Size) return nullptr;
+    return &DL(dl)->CmdBuffer[index];
+}
 int32_t IGSHARP_CALL IGSharp_DrawList_GetIdxBufferSize(IGSharp_DrawList* dl)      { return DL(dl)->IdxBuffer.Size; }
 uint16_t* IGSHARP_CALL IGSharp_DrawList_GetIdxBufferData(IGSharp_DrawList* dl)      { return (uint16_t*)DL(dl)->IdxBuffer.Data; }
 int32_t IGSHARP_CALL IGSharp_DrawList_GetVtxBufferSize(IGSharp_DrawList* dl)      { return DL(dl)->VtxBuffer.Size; }
@@ -1582,6 +1595,11 @@ int32_t IGSHARP_CALL IGSharp_TextureData_GetUpdatesCount(IGSharp_TextureData* te
 
 void IGSHARP_CALL IGSharp_TextureData_GetUpdate(IGSharp_TextureData* tex_data, int32_t index, uint16_t* x, uint16_t* y, uint16_t* w, uint16_t* h)
 {
+    if (!tex_data || index < 0 || index >= TD(tex_data)->Updates.Size)
+    {
+        if (x) *x = 0; if (y) *y = 0; if (w) *w = 0; if (h) *h = 0;
+        return;
+    }
     const ImTextureRect& r = TD(tex_data)->Updates[index];
     if (x) *x = r.x; if (y) *y = r.y; if (w) *w = r.w; if (h) *h = r.h;
 }
@@ -1703,6 +1721,8 @@ int32_t IGSHARP_CALL IGSharp_FontGlyphRangesBuilder_BuildRanges(IGSharp_FontGlyp
     ImVector<ImWchar> tmp;
     ((ImFontGlyphRangesBuilder*)builder)->BuildRanges(&tmp);
     int32_t count = tmp.Size;
+    if (!out_ranges || out_ranges_capacity <= 0)
+        return count;
     int32_t copy_count = count < out_ranges_capacity ? count : out_ranges_capacity;
     for (int32_t i = 0; i < copy_count; i++)
         out_ranges[i] = (uint16_t)tmp[i];
@@ -1730,10 +1750,22 @@ IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFontFromFileTTF(IGSharp_FontAtla
 { ImFontConfig cfg = font_cfg ? *font_cfg : ImFontConfig(); cfg.FontData = nullptr; cfg.FontDataOwnedByAtlas = true; cfg.Flags |= ImFontFlags_NoLoadError; return atlas->AddFontFromFileTTF(filename, size_pixels, &cfg, (const ImWchar*)glyph_ranges); }
 
 IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFontFromMemoryCompressedTTF(IGSharp_FontAtlas* atlas, const void* compressed_data, int32_t compressed_size, float size_pixels, const IGSharp_FontConfig* font_cfg, const uint16_t* glyph_ranges)
-{ return ((ImFontAtlas*)atlas)->AddFontFromMemoryCompressedTTF(compressed_data, compressed_size, size_pixels, (const ImFontConfig*)font_cfg, (const ImWchar*)glyph_ranges); }
+{
+    if (!compressed_data || compressed_size <= 0) return nullptr;
+    ImFontConfig cfg = font_cfg ? *font_cfg : ImFontConfig();
+    cfg.FontData = nullptr;
+    cfg.Flags |= ImFontFlags_NoLoadError;
+    return ((ImFontAtlas*)atlas)->AddFontFromMemoryCompressedTTF(compressed_data, compressed_size, size_pixels, &cfg, (const ImWchar*)glyph_ranges);
+}
 
 IGSharp_Font* IGSHARP_CALL IGSharp_FontAtlas_AddFontFromMemoryCompressedBase85TTF(IGSharp_FontAtlas* atlas, const char* compressed_data_base85, float size_pixels, const IGSharp_FontConfig* font_cfg, const uint16_t* glyph_ranges)
-{ return ((ImFontAtlas*)atlas)->AddFontFromMemoryCompressedBase85TTF(compressed_data_base85, size_pixels, (const ImFontConfig*)font_cfg, (const ImWchar*)glyph_ranges); }
+{
+    if (!compressed_data_base85 || compressed_data_base85[0] == '\0') return nullptr;
+    ImFontConfig cfg = font_cfg ? *font_cfg : ImFontConfig();
+    cfg.FontData = nullptr;
+    cfg.Flags |= ImFontFlags_NoLoadError;
+    return ((ImFontAtlas*)atlas)->AddFontFromMemoryCompressedBase85TTF(compressed_data_base85, size_pixels, &cfg, (const ImWchar*)glyph_ranges);
+}
 
 void IGSHARP_CALL IGSharp_FontAtlas_RemoveFont(IGSharp_FontAtlas* atlas, IGSharp_Font* font)
 { ((ImFontAtlas*)atlas)->RemoveFont((ImFont*)font); }
@@ -1831,7 +1863,11 @@ float IGSHARP_CALL IGSharp_FontBaked_GetDescent(IGSharp_FontBaked* baked)       
 float IGSHARP_CALL IGSharp_FontBaked_GetFallbackAdvanceX(IGSharp_FontBaked* baked) { return ((ImFontBaked*)baked)->FallbackAdvanceX; }
 float IGSHARP_CALL IGSharp_FontBaked_GetRasterizerDensity(IGSharp_FontBaked* baked) { return ((ImFontBaked*)baked)->RasterizerDensity; }
 int32_t IGSHARP_CALL IGSharp_FontBaked_GetGlyphsCount(IGSharp_FontBaked* baked)       { return ((ImFontBaked*)baked)->Glyphs.Size; }
-IGSharp_FontGlyph* IGSHARP_CALL IGSharp_FontBaked_GetGlyph(IGSharp_FontBaked* baked, int32_t index)  { return &((ImFontBaked*)baked)->Glyphs[index]; }
+IGSharp_FontGlyph* IGSHARP_CALL IGSharp_FontBaked_GetGlyph(IGSharp_FontBaked* baked, int32_t index)
+{
+    if (!baked || index < 0 || index >= ((ImFontBaked*)baked)->Glyphs.Size) return nullptr;
+    return &((ImFontBaked*)baked)->Glyphs[index];
+}
 void IGSHARP_CALL IGSharp_FontBaked_ClearOutputData(IGSharp_FontBaked* baked)      { ((ImFontBaked*)baked)->ClearOutputData(); }
 
 // ImFont accessors & methods
@@ -1991,7 +2027,11 @@ void IGSHARP_CALL IGSharp_PlatformIO_SetDrawCallbackSetSamplerFromTex(IGSharp_Pl
 // Textures list (ImVector<ImTextureData*>). Needed by a renderer backend to destroy textures at shutdown,
 
 int32_t IGSHARP_CALL IGSharp_PlatformIO_GetTexturesCount(IGSharp_PlatformIO* pio)                         { return PIO(pio)->Textures.Size; }
-IGSharp_TextureData* IGSHARP_CALL IGSharp_PlatformIO_GetTexture(IGSharp_PlatformIO* pio, int32_t index)                    { return PIO(pio)->Textures[index]; }
+IGSharp_TextureData* IGSHARP_CALL IGSharp_PlatformIO_GetTexture(IGSharp_PlatformIO* pio, int32_t index)
+{
+    if (!pio || index < 0 || index >= PIO(pio)->Textures.Size) return nullptr;
+    return PIO(pio)->Textures[index];
+}
 
 // Member functions.
 
